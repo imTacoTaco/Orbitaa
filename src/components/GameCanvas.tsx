@@ -32,6 +32,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const webglCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sizeRef = useRef({ width: 0, height: 0 });
   const hudCbRef = useRef(onHudChange);
   const runCompleteCbRef = useRef(onRunComplete);
   const tutorialCompleteCbRef = useRef(onTutorialComplete);
@@ -61,6 +62,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const { width, height } = entry.contentRect;
+        sizeRef.current.width = width;
+        sizeRef.current.height = height;
         engine.resize(width, height);
       }
     });
@@ -129,10 +132,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-    const ny = ((e.clientY - rect.top) / rect.height) * 2 - 1;
+    // Skip touch move parallax so iOS/Android touch gestures never trigger layout reads
+    if (e.pointerType === 'touch') return;
+    const { width, height } = sizeRef.current;
+    if (width <= 0 || height <= 0) return;
+    const nx = (e.clientX / width) * 2 - 1;
+    const ny = (e.clientY / height) * 2 - 1;
     engineRef.current?.setCursorParallax(nx, ny);
   };
 

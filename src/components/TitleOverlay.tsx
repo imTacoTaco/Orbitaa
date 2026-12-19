@@ -21,15 +21,20 @@ import { CAMPAIGN_MISSIONS, formatMissionGoalLabel, getMissionByIndex } from '..
 import { DailyChallengeConfig } from '../game/prng';
 import {
   canClaimDailyChest,
+  canClaimDailyMasteryBonus,
   canClaimFreeDailySpin,
   canClaimLoginReward,
+  canClaimWeeklyGrandCrate,
   GameMode,
   getAltitudeZone,
   getDailyQuests,
   getRankFromXp,
+  getSeasonOdysseyProgress,
+  getWeeklyContracts,
   isDailyQuestReady,
   isMilestoneReady,
   isTrophyReady,
+  isWeeklyContractReady,
   MASTERY_TROPHIES,
   MILESTONE_REWARDS,
   PILOT_RANK_PERKS,
@@ -44,6 +49,7 @@ import {
   TRAIL_STYLES,
 } from '../game/skins';
 import { OrbitaLogo } from './OrbitaLogo';
+import { getUiChrome } from './uiTheme';
 
 interface TitleOverlayProps {
   profile: PlayerProfile;
@@ -59,6 +65,7 @@ interface TitleOverlayProps {
   onOpenRanks: () => void;
   onOpenRewards: () => void;
   onOpenWheel: () => void;
+  onOpenShop: () => void;
   onToggleMute: () => void;
   onToggleHaptics: () => void;
   onCycleScreenShake: () => void;
@@ -87,6 +94,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onOpenRanks,
   onOpenRewards,
   onOpenWheel,
+  onOpenShop,
   onToggleMute,
   onToggleHaptics,
   onCycleScreenShake,
@@ -94,6 +102,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onStartTutorial,
 }) => {
   const { ink, muted, surfaceBorder, orbCore, sweetSpot, prismGate, shard } = skin.palette;
+  const chrome = getUiChrome(skin);
+
   const shakePreset =
     SCREEN_SHAKE_PRESETS.find((p) => p.id === profile.screenShakeIntensity) ??
     SCREEN_SHAKE_PRESETS[2];
@@ -114,11 +124,23 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
     ).length;
     return skins + trails + worlds;
   }, [profile.shards, profile.unlockedSkins, profile.unlockedTrails, profile.unlockedBackgrounds]);
+
   const nextRankPerk = useMemo(
     () => PILOT_RANK_PERKS.find((p) => p.unlockLevel > rank.level) ?? null,
     [rank.level]
   );
-  const dailyQuests = useMemo(() => getDailyQuests(daily.dateKey), [daily.dateKey]);
+  const dailyQuests = useMemo(
+    () => getDailyQuests(daily.dateKey, rank.level),
+    [daily.dateKey, rank.level]
+  );
+  const weeklyContracts = useMemo(
+    () => getWeeklyContracts(daily.dateKey, rank.level),
+    [daily.dateKey, rank.level]
+  );
+  const seasonOdyssey = useMemo(
+    () => getSeasonOdysseyProgress(profile, daily.dateKey),
+    [profile, daily.dateKey]
+  );
   const equippedTrail = useMemo(
     () => getTrailById(profile.equippedTrailId),
     [profile.equippedTrailId]
@@ -137,41 +159,94 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
   const questsClaimable =
     (canClaimDailyChest(profile, daily.dateKey) ? 1 : 0) +
+    (canClaimDailyMasteryBonus(profile, daily.dateKey) ? 1 : 0) +
+    (canClaimWeeklyGrandCrate(profile, daily.dateKey) ? 1 : 0) +
     dailyQuests.filter((q) => isDailyQuestReady(profile, q, daily.dateKey)).length +
+    weeklyContracts.filter((c) => isWeeklyContractReady(profile, c, daily.dateKey)).length +
+    seasonOdyssey.claimableCount +
     MILESTONE_REWARDS.filter((m) => isMilestoneReady(profile, m)).length;
-
-  const goldAccent = skin.isDark ? '#F59E0B' : '#B45309';
-  const consoleBg = skin.isDark ? 'rgba(13, 18, 30, 0.94)' : 'rgba(255, 255, 255, 0.95)';
-  const subtleBg = skin.isDark ? 'rgba(255, 255, 255, 0.055)' : 'rgba(24, 24, 27, 0.045)';
-  const hoverTintClass = skin.isDark ? 'hover:bg-white/[0.06]' : 'hover:bg-black/[0.04]';
-
-  const floatingShadow = skin.isDark
-    ? '0 14px 36px rgba(0, 0, 0, 0.54), inset 0 1px 0 rgba(255, 255, 255, 0.09)'
-    : '0 12px 32px rgba(24, 24, 27, 0.09), 0 2px 6px rgba(24, 24, 27, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.95)';
-
-  const barShadow = skin.isDark
-    ? '0 8px 22px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.08)'
-    : '0 6px 18px rgba(24, 24, 27, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.92)';
 
   const primaryCtaLabel =
     selectedMode === 'endless'
       ? !profile.tutorialCompleted
         ? 'Start Flight School'
-        : 'Play Endless'
+        : 'Launch Endless'
       : selectedMode === 'mission'
-        ? `Launch Mission ${nextMission.index + 1}`
+        ? `Mission ${nextMission.index + 1}`
         : selectedMode === 'blitz'
-          ? 'Play 60s Blitz'
-          : `Play Daily #${daily.challengeNumber}`;
+          ? 'Launch 60s Blitz'
+          : `Launch Daily #${daily.challengeNumber}`;
+
+  const hangarSlots = [
+    {
+      id: 'style',
+      testId: 'nav-style',
+      label: 'Atelier',
+      icon: (
+        <Sparkles
+          size={16}
+          style={{ color: atelierUnlockableCount > 0 ? chrome.mint : chrome.gold }}
+        />
+      ),
+      count: atelierUnlockableCount,
+      countColor: chrome.mint,
+      plusHint: atelierUnlockableCount === 0 && !profile.claimedAtelierGrant,
+      highlight: atelierUnlockableCount > 0 || !profile.claimedAtelierGrant,
+      onClick: onOpenSkins,
+    },
+    {
+      id: 'gear',
+      testId: 'nav-gear',
+      label: 'Gear',
+      icon: <SlidersHorizontal size={16} />,
+      count: 0,
+      countColor: prismGate,
+      plusHint: false,
+      highlight: false,
+      onClick: onOpenUpgrades,
+    },
+    {
+      id: 'progress',
+      testId: 'nav-progress',
+      label: 'Career',
+      icon: <Activity size={16} style={{ color: progressClaimable > 0 ? prismGate : ink }} />,
+      count: progressClaimable,
+      countColor: prismGate,
+      plusHint: false,
+      highlight: progressClaimable > 0,
+      onClick: onOpenProgress,
+    },
+    {
+      id: 'ranks',
+      testId: 'nav-ranks',
+      label: 'Ranks',
+      icon: <BarChart3 size={16} />,
+      count: 0,
+      countColor: prismGate,
+      plusHint: false,
+      highlight: false,
+      onClick: onOpenRanks,
+    },
+    {
+      id: 'quests',
+      testId: 'nav-quests',
+      label: 'Quests',
+      icon: <Gift size={16} style={{ color: questsClaimable > 0 ? sweetSpot : ink }} />,
+      count: questsClaimable,
+      countColor: sweetSpot,
+      plusHint: false,
+      highlight: questsClaimable > 0,
+      onClick: onOpenRewards,
+    },
+  ];
 
   return (
     <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-4 sm:p-6">
-      {/* TOP PERIMETER: Symmetrical Controls + Serene Brand Emblem */}
-      <div className="relative flex flex-col items-center pt-0.5 sm:pt-1">
-        {/* Top Perimeter Bar */}
-        <div className="w-full flex items-center justify-between gap-2 mb-1.5 sm:mb-0 sm:pointer-events-none">
-          {/* Top-Left: Lucky Spin + Stardust Vault Entry */}
-          <div className="flex items-center gap-2 sm:absolute sm:left-0 sm:top-0 pointer-events-auto">
+      {/* TOP PERIMETER RAIL: Asymmetric Aerospace Brand Lockup (Left on Desktop) + Utility Instruments (Right) */}
+      <div className="w-full flex flex-col lg:flex-row lg:items-start lg:justify-between gap-2.5 sm:gap-3">
+        {/* Mobile/Tablet Top Utility Row (renders above centered brand on phones) */}
+        <div className="flex lg:hidden items-center justify-between gap-2 w-full pointer-events-auto">
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               data-testid="open-lucky-wheel"
@@ -181,43 +256,235 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                   ? 'Open Daily Lucky Spin Wheel — Free spin ready'
                   : 'Open Daily Lucky Spin Wheel'
               }
-              className={`h-11 px-3.5 rounded-2xl border inline-flex items-center justify-center gap-2 text-xs font-bold transition-transform active:scale-95 cursor-pointer whitespace-nowrap ${hoverTintClass}`}
+              className={`h-10 px-2.5 rounded-lg border inline-flex items-center justify-center gap-1.5 text-xs font-display font-bold uppercase tracking-wider transition-transform active:scale-95 cursor-pointer whitespace-nowrap ${chrome.hoverClass}`}
               style={{
-                backgroundColor: consoleBg,
-                borderColor: freeSpinReady ? goldAccent : surfaceBorder,
+                backgroundColor: chrome.panelBg,
+                borderColor: freeSpinReady ? chrome.gold : chrome.border,
                 color: ink,
-                boxShadow: barShadow,
+                boxShadow: chrome.barShadow,
               }}
             >
-              <Disc3 size={16} style={{ color: freeSpinReady ? goldAccent : orbCore }} />
-              <span>{freeSpinReady ? 'Spin · Free' : 'Lucky Spin'}</span>
+              <Disc3 size={15} style={{ color: freeSpinReady ? chrome.gold : orbCore }} />
+              <span>{freeSpinReady ? 'Free' : 'Spin'}</span>
             </button>
 
             <button
               type="button"
-              onClick={onOpenSkins}
-              aria-label={`Shard balance ${profile.shards}. Open ORBITA Atelier.`}
-              className={`h-11 px-3 rounded-2xl border inline-flex items-center justify-center gap-1.5 font-mono-num text-xs font-bold transition-transform active:scale-95 cursor-pointer whitespace-nowrap ${hoverTintClass}`}
+              data-testid="open-shop"
+              onClick={onOpenShop}
+              aria-label={`Shard balance ${profile.shards}. Open ORBITA Store.`}
+              className={`h-10 px-2.5 rounded-lg border inline-flex items-center justify-center gap-1.5 font-mono-num text-xs font-bold transition-transform active:scale-95 cursor-pointer whitespace-nowrap ${chrome.hoverClass}`}
               style={{
-                backgroundColor: consoleBg,
-                borderColor: surfaceBorder,
+                backgroundColor: chrome.panelBg,
+                borderColor: chrome.border,
                 color: ink,
-                boxShadow: barShadow,
+                boxShadow: chrome.barShadow,
               }}
             >
               <Gem size={14} style={{ color: shard }} />
               <span data-testid="title-shards">{profile.shards.toLocaleString()}</span>
+              <span className="font-display font-extrabold text-[11px]" style={{ color: chrome.gold }}>
+                +
+              </span>
             </button>
           </div>
 
-          {/* Top-Right: Unified Hairline-Divided Utility Bar */}
           <div
-            className="flex items-center rounded-2xl border overflow-hidden sm:absolute sm:right-0 sm:top-0 pointer-events-auto"
+            className="flex items-center rounded-lg border overflow-hidden"
             style={{
-              backgroundColor: consoleBg,
-              borderColor: surfaceBorder,
+              backgroundColor: chrome.panelBg,
+              borderColor: chrome.border,
               color: ink,
-              boxShadow: barShadow,
+              boxShadow: chrome.barShadow,
+            }}
+          >
+            <button
+              type="button"
+              data-testid="open-tutorial"
+              onClick={onStartTutorial}
+              aria-label="Open interactive Flight School tutorial"
+              className={`w-10 h-10 flex items-center justify-center transition-colors cursor-pointer ${chrome.hoverClass}`}
+              style={{ color: !profile.tutorialCompleted ? prismGate : ink }}
+            >
+              <HelpCircle size={16} />
+            </button>
+            <div className="w-px h-5 shrink-0" style={{ backgroundColor: surfaceBorder }} />
+            <button
+              type="button"
+              data-testid="toggle-sound-profile"
+              onClick={onCycleSoundProfile}
+              aria-label={`Sound theme: ${soundPreset.label}. Click to switch.`}
+              className={`w-10 h-10 flex items-center justify-center transition-colors cursor-pointer ${chrome.hoverClass}`}
+              style={{ opacity: profile.muted ? 0.45 : 1 }}
+            >
+              <Music2 size={15} style={{ color: prismGate }} />
+            </button>
+            <div className="w-px h-5 shrink-0" style={{ backgroundColor: surfaceBorder }} />
+            <button
+              type="button"
+              data-testid="toggle-shake-title"
+              onClick={onCycleScreenShake}
+              aria-label={`Screen shake intensity: ${shakePreset.label}. Click to cycle.`}
+              className={`w-10 h-10 flex items-center justify-center transition-colors cursor-pointer ${chrome.hoverClass}`}
+              style={{ opacity: profile.screenShakeIntensity === 'off' ? 0.45 : 1 }}
+            >
+              <Waves size={15} style={{ color: profile.screenShakeIntensity === 'high' ? sweetSpot : ink }} />
+            </button>
+            <div className="w-px h-5 shrink-0" style={{ backgroundColor: surfaceBorder }} />
+            <button
+              type="button"
+              onClick={onToggleHaptics}
+              aria-label={profile.hapticsEnabled ? 'Disable haptic feedback' : 'Enable haptic feedback'}
+              className={`w-10 h-10 flex items-center justify-center transition-colors cursor-pointer ${chrome.hoverClass}`}
+              style={{ opacity: profile.hapticsEnabled ? 1 : 0.45 }}
+            >
+              <Smartphone size={16} />
+            </button>
+            <div className="w-px h-5 shrink-0" style={{ backgroundColor: surfaceBorder }} />
+            <button
+              type="button"
+              onClick={onToggleMute}
+              aria-label={profile.muted ? 'Unmute sound' : 'Mute sound'}
+              className={`w-10 h-10 flex items-center justify-center transition-colors cursor-pointer ${chrome.hoverClass}`}
+              style={{ opacity: profile.muted ? 0.45 : 1 }}
+            >
+              {profile.muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+            </button>
+          </div>
+        </div>
+
+        {/* Left Zone: Sculpted Orbital Emblem + Unboxed Pilot Telemetry */}
+        <div className="flex flex-col items-center lg:items-start">
+          <div className="hidden lg:block">
+            <OrbitaLogo skin={skin} align="left" />
+          </div>
+          <div className="lg:hidden">
+            <OrbitaLogo skin={skin} compact align="center" />
+          </div>
+
+          {/* Unboxed Precision Pilot Telemetry Line */}
+          <div
+            className="mt-1 flex flex-wrap items-center justify-center lg:justify-start gap-x-2.5 gap-y-0.5 text-xs font-semibold tabular-nums"
+            style={{ color: muted }}
+          >
+            <span className="inline-flex items-center gap-1 font-display font-bold" style={{ color: ink }}>
+              {profile.atelierPassActive && (
+                <Crown size={13} style={{ color: chrome.gold }} aria-label="Atelier Pass Member" />
+              )}
+              <span>
+                Lv.{rank.level} {rank.title}
+              </span>
+            </span>
+            <span aria-hidden="true">/</span>
+            <span>Best {profile.bestEndlessScore.toLocaleString()}</span>
+            {profile.bestAltitude >= 120 && (
+              <>
+                <span aria-hidden="true">/</span>
+                <span style={{ color: bestZone.accent }}>{bestZone.name}</span>
+              </>
+            )}
+            <span aria-hidden="true">/</span>
+            <span>{profile.streakCount}d Streak</span>
+            {profile.perks.shieldReady && (
+              <>
+                <span aria-hidden="true">/</span>
+                <span style={{ color: prismGate }}>Shield Armed</span>
+              </>
+            )}
+            {profile.perks.doubleShardsRuns > 0 && (
+              <>
+                <span aria-hidden="true">/</span>
+                <span style={{ color: sweetSpot }}>
+                  2× Shards ({profile.perks.doubleShardsRuns})
+                </span>
+              </>
+            )}
+          </div>
+
+          {/* Razor-Thin Pilot Rank Progress Bar */}
+          <button
+            type="button"
+            data-testid="title-rank-strip"
+            onClick={onOpenProgress}
+            className="pointer-events-auto mt-1.5 flex items-center gap-2.5 cursor-pointer group"
+            aria-label={`Pilot Rank Level ${rank.level} progress ${rank.progressPct} percent. Open Career progression.`}
+          >
+            <div
+              className="w-28 sm:w-36 h-1 overflow-hidden"
+              style={{ backgroundColor: surfaceBorder }}
+            >
+              <div
+                className="h-full transition-all duration-300"
+                style={{
+                  width: `${Math.max(4, rank.progressPct)}%`,
+                  backgroundColor: prismGate,
+                }}
+              />
+            </div>
+            <span
+              className="font-mono-num text-[10.5px] font-semibold leading-tight group-hover:underline underline-offset-2"
+              style={{ color: muted }}
+            >
+              {nextRankPerk
+                ? `${rank.xpIntoLevel}/${rank.xpForNextLevel} XP · Lv.${nextRankPerk.unlockLevel} ${nextRankPerk.title}`
+                : `${rank.xpIntoLevel}/${rank.xpForNextLevel} XP · Maxed`}
+            </span>
+          </button>
+        </div>
+
+        {/* Desktop Right Zone: Machined Spin + Store + Utility Strip */}
+        <div className="hidden lg:flex items-center gap-2 pointer-events-auto shrink-0">
+          <button
+            type="button"
+            data-testid="open-lucky-wheel"
+            onClick={onOpenWheel}
+            aria-label={
+              freeSpinReady
+                ? 'Open Daily Lucky Spin Wheel — Free spin ready'
+                : 'Open Daily Lucky Spin Wheel'
+            }
+            className={`h-11 px-3.5 rounded-lg border inline-flex items-center justify-center gap-2 font-display text-xs font-bold uppercase tracking-wider transition-transform active:scale-95 cursor-pointer whitespace-nowrap ${chrome.hoverClass}`}
+            style={{
+              backgroundColor: chrome.panelBg,
+              borderColor: freeSpinReady ? chrome.gold : chrome.border,
+              color: ink,
+              boxShadow: chrome.barShadow,
+            }}
+          >
+            <Disc3 size={15} style={{ color: freeSpinReady ? chrome.gold : orbCore }} />
+            <span>{freeSpinReady ? 'Spin · Free' : 'Lucky Spin'}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="open-shop"
+            onClick={onOpenShop}
+            aria-label={`Shard balance ${profile.shards}. Open ORBITA Store.`}
+            className={`h-11 px-3.5 rounded-lg border inline-flex items-center justify-center gap-1.5 font-mono-num text-xs font-bold transition-transform active:scale-95 cursor-pointer whitespace-nowrap ${chrome.hoverClass}`}
+            style={{
+              backgroundColor: chrome.panelBg,
+              borderColor: chrome.border,
+              color: ink,
+              boxShadow: chrome.barShadow,
+            }}
+          >
+            <Gem size={14} style={{ color: shard }} />
+            <span data-testid="title-shards">{profile.shards.toLocaleString()}</span>
+            <span
+              className="font-display font-extrabold uppercase tracking-wider text-[11px] pl-1 border-l"
+              style={{ color: chrome.gold, borderColor: surfaceBorder }}
+            >
+              Store
+            </span>
+          </button>
+
+          <div
+            className="flex items-center rounded-lg border overflow-hidden"
+            style={{
+              backgroundColor: chrome.panelBg,
+              borderColor: chrome.border,
+              color: ink,
+              boxShadow: chrome.barShadow,
             }}
           >
             <button
@@ -226,178 +493,87 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
               onClick={onStartTutorial}
               aria-label="Open interactive Flight School tutorial"
               title="Flight School Tutorial"
-              className={`w-10 sm:w-11 h-11 flex items-center justify-center transition-colors cursor-pointer ${hoverTintClass}`}
-              style={{
-                color: !profile.tutorialCompleted ? prismGate : ink,
-              }}
+              className={`w-11 h-11 flex items-center justify-center transition-colors cursor-pointer ${chrome.hoverClass}`}
+              style={{ color: !profile.tutorialCompleted ? prismGate : ink }}
             >
               <HelpCircle size={17} />
             </button>
-
             <div className="w-px h-5 shrink-0" style={{ backgroundColor: surfaceBorder }} />
-
             <button
               type="button"
               data-testid="toggle-sound-profile"
               onClick={onCycleSoundProfile}
               aria-label={`Sound theme: ${soundPreset.label}. Click to switch.`}
               title={`Sound Theme: ${soundPreset.label}`}
-              className={`h-11 px-2.5 sm:px-3 inline-flex items-center justify-center gap-1.5 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${hoverTintClass}`}
-              style={{
-                opacity: profile.muted ? 0.45 : 1,
-              }}
+              className={`h-11 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${chrome.hoverClass}`}
+              style={{ opacity: profile.muted ? 0.45 : 1 }}
             >
               <Music2 size={15} style={{ color: prismGate }} />
-              <span className="hidden sm:inline font-mono-num text-[11px] uppercase tracking-wider">
+              <span className="font-mono-num text-[11px] uppercase tracking-wider">
                 {soundPreset.shortLabel}
               </span>
             </button>
-
             <div className="w-px h-5 shrink-0" style={{ backgroundColor: surfaceBorder }} />
-
             <button
               type="button"
               data-testid="toggle-shake-title"
               onClick={onCycleScreenShake}
               aria-label={`Screen shake intensity: ${shakePreset.label}. Click to cycle.`}
               title={`Screen Shake: ${shakePreset.label} (V)`}
-              className={`h-11 px-2.5 sm:px-3 inline-flex items-center justify-center gap-1.5 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${hoverTintClass}`}
-              style={{
-                opacity: profile.screenShakeIntensity === 'off' ? 0.5 : 1,
-              }}
+              className={`h-11 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${chrome.hoverClass}`}
+              style={{ opacity: profile.screenShakeIntensity === 'off' ? 0.45 : 1 }}
             >
               <Waves
                 size={15}
                 style={{ color: profile.screenShakeIntensity === 'high' ? sweetSpot : ink }}
               />
-              <span className="hidden sm:inline font-mono-num text-[11px] uppercase tracking-wider">
+              <span className="font-mono-num text-[11px] uppercase tracking-wider">
                 {shakePreset.shortLabel}
               </span>
             </button>
-
             <div className="w-px h-5 shrink-0" style={{ backgroundColor: surfaceBorder }} />
-
             <button
               type="button"
               onClick={onToggleHaptics}
               aria-label={profile.hapticsEnabled ? 'Disable haptic feedback' : 'Enable haptic feedback'}
               title={profile.hapticsEnabled ? 'Haptics On' : 'Haptics Off'}
-              className={`w-10 sm:w-11 h-11 flex items-center justify-center transition-colors cursor-pointer ${hoverTintClass}`}
-              style={{
-                opacity: profile.hapticsEnabled ? 1 : 0.45,
-              }}
+              className={`w-11 h-11 flex items-center justify-center transition-colors cursor-pointer ${chrome.hoverClass}`}
+              style={{ opacity: profile.hapticsEnabled ? 1 : 0.45 }}
             >
               <Smartphone size={17} />
             </button>
-
             <div className="w-px h-5 shrink-0" style={{ backgroundColor: surfaceBorder }} />
-
             <button
               type="button"
               onClick={onToggleMute}
               aria-label={profile.muted ? 'Unmute sound' : 'Mute sound'}
               title={profile.muted ? 'Sound Off (M)' : 'Sound On (M)'}
-              className={`w-10 sm:w-11 h-11 flex items-center justify-center transition-colors cursor-pointer ${hoverTintClass}`}
-              style={{
-                opacity: profile.muted ? 0.45 : 1,
-              }}
+              className={`w-11 h-11 flex items-center justify-center transition-colors cursor-pointer ${chrome.hoverClass}`}
+              style={{ opacity: profile.muted ? 0.45 : 1 }}
             >
               {profile.muted ? <VolumeX size={17} /> : <Volume2 size={17} />}
             </button>
           </div>
         </div>
-
-        {/* Brand Emblem */}
-        <OrbitaLogo skin={skin} />
-
-        {/* Serene Unboxed Pilot Telemetry Line */}
-        <div
-          className="mt-1.5 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 text-xs sm:text-[13px] font-semibold tabular-nums"
-          style={{ color: muted }}
-        >
-          <span className="inline-flex items-center gap-1" style={{ color: ink }}>
-            {profile.atelierPassActive && (
-              <Crown size={13} style={{ color: goldAccent }} aria-label="Atelier Pass Member" />
-            )}
-            <span>
-              Lv.{rank.level} {rank.title}
-            </span>
-          </span>
-          <span aria-hidden="true">·</span>
-          <span>Best {profile.bestEndlessScore.toLocaleString()}</span>
-          {profile.bestAltitude >= 120 && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span style={{ color: bestZone.accent }}>{bestZone.name}</span>
-            </>
-          )}
-          <span aria-hidden="true">·</span>
-          <span>{profile.streakCount}d Streak</span>
-          {profile.perks.shieldReady && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span style={{ color: prismGate }}>Shield Armed</span>
-            </>
-          )}
-          {profile.perks.doubleShardsRuns > 0 && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span style={{ color: sweetSpot }}>
-                2× Shards ({profile.perks.doubleShardsRuns})
-              </span>
-            </>
-          )}
-        </div>
-
-        {/* Feather-Light Pilot Rank XP & Next Mastery Perk Strip */}
-        <button
-          type="button"
-          data-testid="title-rank-strip"
-          onClick={onOpenProgress}
-          className="pointer-events-auto mt-1 flex flex-col items-center gap-0.5 cursor-pointer group"
-          aria-label={`Pilot Rank Level ${rank.level} progress ${rank.progressPct} percent. Open Career progression.`}
-        >
-          <div
-            className="w-40 h-1 rounded-full overflow-hidden"
-            style={{ backgroundColor: surfaceBorder }}
-          >
-            <div
-              className="h-full rounded-full transition-all duration-300"
-              style={{
-                width: `${Math.max(4, rank.progressPct)}%`,
-                backgroundColor: prismGate,
-              }}
-            />
-          </div>
-          <span
-            className="text-[10.5px] font-semibold tabular-nums leading-tight group-hover:underline underline-offset-2"
-            style={{ color: muted }}
-          >
-            {nextRankPerk
-              ? `${rank.xpIntoLevel}/${rank.xpForNextLevel} XP · Next Lv.${nextRankPerk.unlockLevel} ${nextRankPerk.title}`
-              : `${rank.xpIntoLevel}/${rank.xpForNextLevel} XP · All Perks Mastered`}
-          </span>
-        </button>
       </div>
 
-      {/* CENTER NEGATIVE SPACE: 100% Open Live 3D Astrolabe Orbiting Showcase */}
+      {/* CENTER NEGATIVE SPACE: 100% Open Live 3D Orbital Astrolabe Showcase */}
 
-      {/* BOTTOM SCULPTED FLOATING LAUNCH CONSOLE + MINIMALIST 5-SLOT DOCK */}
-      <div className="animate-console-enter flex flex-col items-center gap-2.5 w-full max-w-[448px] mx-auto pointer-events-auto">
-        {/* Unified Floating Launch Console */}
+      {/* BOTTOM PRECISION FLIGHT DECK: Wide Chamfered Aerospace Console on Desktop, Compact Stack on Mobile */}
+      <div className="animate-console-enter flex flex-col items-center gap-2 w-full max-w-[440px] lg:max-w-[820px] mx-auto pointer-events-auto">
         <div
-          className="w-full rounded-[28px] border p-2.5 sm:p-3 flex flex-col gap-2.5"
+          className="w-full rounded-xl border overflow-hidden"
           style={{
-            backgroundColor: consoleBg,
-            borderColor: surfaceBorder,
+            backgroundColor: chrome.panelBg,
+            borderColor: chrome.border,
             color: ink,
-            boxShadow: floatingShadow,
+            boxShadow: chrome.panelShadow,
           }}
         >
-          {/* 4-Mode Precision Track */}
+          {/* Top Accent Telemetry Strip: 4-Mode Underline Tabs + Mode Info */}
           <div
-            className="w-full p-1 rounded-2xl grid grid-cols-4 gap-1"
-            style={{ backgroundColor: subtleBg }}
+            className="grid grid-cols-4 border-b"
+            style={{ borderColor: surfaceBorder }}
             role="tablist"
             aria-label="Game modes"
           >
@@ -411,248 +587,199 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
                   aria-selected={active}
                   data-testid={`mode-${opt.id}`}
                   onClick={() => onSelectMode(opt.id)}
-                  className="min-h-[38px] px-1 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap"
+                  className={`relative min-h-[42px] px-2 font-display text-xs sm:text-[13px] font-bold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap ${chrome.hoverClass}`}
                   style={{
-                    backgroundColor: active ? ink : 'transparent',
-                    color: active ? (skin.isDark ? '#0B0F1A' : '#FFFFFF') : muted,
-                    boxShadow: active
-                      ? skin.isDark
-                        ? '0 2px 8px rgba(0,0,0,0.4)'
-                        : '0 2px 8px rgba(24,24,27,0.16)'
-                      : 'none',
+                    color: active ? ink : muted,
+                    backgroundColor: active ? chrome.subtleBg : 'transparent',
                   }}
                 >
-                  {opt.label}
+                  <span>{opt.label}</span>
+                  {active && (
+                    <span
+                      className="absolute left-2 right-2 bottom-0 h-[2.5px]"
+                      style={{ backgroundColor: orbCore }}
+                      aria-hidden="true"
+                    />
+                  )}
                 </button>
               );
             })}
           </div>
 
-          {/* Dominant Sculpted Launch CTA */}
-          <button
-            type="button"
-            data-start="true"
-            onClick={onStartSelectedMode}
-            className="w-full h-[54px] rounded-2xl font-display font-extrabold text-lg tracking-wide flex items-center justify-center gap-2.5 transition-transform duration-150 hover:scale-[1.01] active:scale-[0.985] cursor-pointer whitespace-nowrap"
-            style={{
-              backgroundColor: orbCore,
-              color: '#FFFFFF',
-              boxShadow: skin.isDark
-                ? '0 10px 26px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.28)'
-                : '0 10px 24px rgba(24, 24, 27, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.34)',
-            }}
-          >
-            <Play size={18} fill="currentColor" />
-            <span>{primaryCtaLabel}</span>
-          </button>
-
-          {/* Integrated Hairline-Separated Mode & Active Loadout Row */}
-          <div
-            className="w-full pt-2 px-1 border-t flex items-center justify-between gap-3 min-h-[34px]"
-            style={{ borderColor: surfaceBorder }}
-          >
-            {selectedMode === 'endless' && (
+          {/* Main Console Body: Asymmetric Launch Bay (Left) + 5-Slot Hangar Instrument Rail (Right on Desktop) */}
+          <div className="p-3 sm:p-3.5 flex flex-col lg:flex-row lg:items-center gap-3">
+            {/* Launch Bay */}
+            <div className="flex-1 min-w-0 flex flex-col gap-2.5">
+              {/* Primary Chamfered Launch Button */}
               <button
                 type="button"
-                data-testid="title-loadout-btn"
-                onClick={onOpenSkins}
-                className="w-full flex items-center justify-between gap-3 text-left cursor-pointer group"
-                aria-label={`Active loadout ${skin.name} and ${equippedTrail.name}. Open ORBITA Atelier.`}
+                data-start="true"
+                onClick={onStartSelectedMode}
+                className="chamfer-cta w-full h-[52px] px-5 font-display font-extrabold text-base sm:text-lg uppercase tracking-[0.1em] flex items-center justify-center gap-2.5 transition-transform duration-150 hover:scale-[1.01] active:scale-[0.985] cursor-pointer whitespace-nowrap"
+                style={{
+                  backgroundColor: chrome.ctaBg,
+                  color: chrome.ctaInk,
+                  boxShadow: skin.isDark
+                    ? '0 10px 28px rgba(0, 0, 0, 0.45)'
+                    : '0 8px 22px rgba(15, 23, 42, 0.16)',
+                }}
               >
-                <div className="min-w-0 flex items-center gap-2">
-                  <span
-                    className="w-2.5 h-2.5 rounded-full shrink-0"
-                    style={{ backgroundColor: orbCore }}
-                  />
-                  <span className="text-xs font-semibold truncate group-hover:underline underline-offset-2">
-                    {skin.name} · {equippedTrail.name}
-                  </span>
-                  {profile.perks.trialSkinId && (
-                    <span
-                      className="text-[10px] font-extrabold uppercase tracking-wider shrink-0"
-                      style={{ color: goldAccent }}
-                    >
-                      Trial
-                    </span>
-                  )}
-                </div>
-                <span className="font-mono-num text-xs font-bold shrink-0" style={{ color: sweetSpot }}>
-                  {profile.bestEndlessCombo}× max
-                </span>
+                <Play size={17} fill="currentColor" />
+                <span>{primaryCtaLabel}</span>
               </button>
-            )}
 
-            {selectedMode === 'mission' && (
-              <>
-                <div className="min-w-0">
-                  <p className="text-xs font-bold truncate">
-                    M{nextMission.index + 1}: {nextMission.name}
-                  </p>
-                  <p className="text-[11px] truncate" style={{ color: muted }}>
-                    Goal: {formatMissionGoalLabel(nextMission)} · ★ {totalMissionStars}/
-                    {CAMPAIGN_MISSIONS.length * 3}
-                  </p>
-                </div>
+              {/* Compact Mode Brief / Loadout Line */}
+              <div className="flex items-center justify-between gap-3 px-0.5 min-h-[26px]">
+                {selectedMode === 'endless' && (
+                  <button
+                    type="button"
+                    data-testid="title-loadout-btn"
+                    onClick={onOpenSkins}
+                    className="w-full flex items-center justify-between gap-3 text-left cursor-pointer group"
+                    aria-label={`Active loadout ${skin.name} and ${equippedTrail.name}. Open ORBITA Atelier.`}
+                  >
+                    <div className="min-w-0 flex items-center gap-2">
+                      <span
+                        className="w-2.5 h-2.5 rotate-45 shrink-0"
+                        style={{ backgroundColor: orbCore }}
+                      />
+                      <span className="text-xs font-semibold truncate group-hover:underline underline-offset-2">
+                        {skin.name} · {equippedTrail.name}
+                      </span>
+                      {profile.perks.trialSkinId && (
+                        <span
+                          className="font-display text-[10px] font-extrabold uppercase tracking-wider shrink-0"
+                          style={{ color: chrome.gold }}
+                        >
+                          Trial
+                        </span>
+                      )}
+                    </div>
+                    <span
+                      className="font-mono-num text-xs font-bold shrink-0"
+                      style={{ color: sweetSpot }}
+                    >
+                      {profile.bestEndlessCombo}× max
+                    </span>
+                  </button>
+                )}
+
+                {selectedMode === 'mission' && (
+                  <>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold truncate">
+                        M{nextMission.index + 1}: {nextMission.name} ·{' '}
+                        <span style={{ color: sweetSpot }}>{nextMission.difficultyTier}</span>
+                      </p>
+                      <p className="text-[11px] truncate" style={{ color: muted }}>
+                        {nextMission.hudActionCue} · Goal: {formatMissionGoalLabel(nextMission)} · ★{' '}
+                        {totalMissionStars}/{CAMPAIGN_MISSIONS.length * 3}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="browse-missions-btn"
+                      onClick={onOpenMissions}
+                      className={`min-h-[34px] px-3 rounded-lg border font-display text-xs font-bold uppercase tracking-wider shrink-0 cursor-pointer transition-transform active:scale-95 whitespace-nowrap ${chrome.hoverClass}`}
+                      style={{
+                        backgroundColor: chrome.subtleBg,
+                        borderColor: chrome.border,
+                        color: ink,
+                      }}
+                    >
+                      All {CAMPAIGN_MISSIONS.length}
+                    </button>
+                  </>
+                )}
+
+                {selectedMode === 'blitz' && (
+                  <>
+                    <span className="text-xs font-semibold truncate">
+                      60s time attack · Abyss rebounds (-3s)
+                    </span>
+                    <span
+                      className="font-mono-num text-xs font-bold shrink-0"
+                      style={{ color: prismGate }}
+                    >
+                      Best {profile.bestBlitzScore.toLocaleString()}
+                    </span>
+                  </>
+                )}
+
+                {selectedMode === 'daily' && (
+                  <>
+                    <p className="text-xs font-bold truncate">
+                      {daily.title} · {daily.modifierLabel}
+                    </p>
+                    <span
+                      className="font-mono-num text-xs font-bold shrink-0"
+                      style={{ color: dailyStars > 0 ? sweetSpot : muted }}
+                    >
+                      {'★'.repeat(dailyStars)}
+                      {'☆'.repeat(3 - dailyStars)}
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Vertical Divider on Desktop / Horizontal Hairline on Mobile */}
+            <div
+              className="h-px w-full lg:w-px lg:h-[78px] shrink-0"
+              style={{ backgroundColor: surfaceBorder }}
+              aria-hidden="true"
+            />
+
+            {/* 5-Slot Hangar Instrument Dock */}
+            <div className="grid grid-cols-5 gap-1.5 lg:w-[370px] shrink-0">
+              {hangarSlots.map((slot) => (
                 <button
+                  key={slot.id}
                   type="button"
-                  data-testid="browse-missions-btn"
-                  onClick={onOpenMissions}
-                  className="min-h-[34px] px-3 rounded-xl border text-xs font-bold shrink-0 cursor-pointer transition-transform active:scale-95 whitespace-nowrap"
-                  style={{ backgroundColor: subtleBg, borderColor: surfaceBorder, color: ink }}
+                  data-testid={slot.testId}
+                  onClick={slot.onClick}
+                  className={`relative min-h-[54px] lg:min-h-[72px] py-1.5 px-1 rounded-lg border font-display font-bold text-[10px] sm:text-[10.5px] uppercase tracking-[0.06em] flex flex-col items-center justify-center gap-1 transition-all active:scale-95 cursor-pointer whitespace-nowrap ${chrome.hoverClass}`}
+                  style={{
+                    backgroundColor: slot.highlight ? chrome.subtleBg : 'transparent',
+                    borderColor: slot.highlight ? chrome.accentBorder : 'transparent',
+                    color: ink,
+                  }}
                 >
-                  All 15
+                  {slot.count > 0 ? (
+                    <span
+                      data-testid={slot.id === 'style' ? 'title-atelier-ready-count' : undefined}
+                      className="absolute top-1 right-1.5 font-mono-num text-[9.5px] font-extrabold leading-none"
+                      style={{ color: slot.countColor }}
+                    >
+                      {slot.count}
+                    </span>
+                  ) : (
+                    slot.plusHint && (
+                      <span
+                        className="absolute top-1 right-1.5 font-mono-num text-[10px] font-extrabold leading-none"
+                        style={{ color: chrome.gold }}
+                      >
+                        +
+                      </span>
+                    )
+                  )}
+                  {slot.icon}
+                  <span>{slot.label}</span>
                 </button>
-              </>
-            )}
-
-            {selectedMode === 'blitz' && (
-              <>
-                <span className="text-xs font-semibold truncate">
-                  60s time attack · Abyss rebounds (-3s)
-                </span>
-                <span className="font-mono-num text-xs font-bold shrink-0" style={{ color: prismGate }}>
-                  Best {profile.bestBlitzScore.toLocaleString()}
-                </span>
-              </>
-            )}
-
-            {selectedMode === 'daily' && (
-              <>
-                <div className="min-w-0">
-                  <p className="text-xs font-bold truncate">
-                    {daily.title} · {daily.modifierLabel}
-                  </p>
-                </div>
-                <span
-                  className="font-mono-num text-xs font-bold shrink-0"
-                  style={{ color: dailyStars > 0 ? sweetSpot : muted }}
-                >
-                  {'★'.repeat(dailyStars)}
-                  {'☆'.repeat(3 - dailyStars)}
-                </span>
-              </>
-            )}
+              ))}
+            </div>
           </div>
         </div>
 
-        {/* Unified 5-Slot Minimalist Bottom Navigation Dock */}
-        <div
-          className="w-full rounded-2xl border p-1 grid grid-cols-5 gap-1"
-          style={{
-            backgroundColor: consoleBg,
-            borderColor: surfaceBorder,
-            color: ink,
-            boxShadow: barShadow,
-          }}
-        >
-          <button
-            type="button"
-            data-testid="nav-style"
-            onClick={onOpenSkins}
-            className={`relative min-h-[48px] py-1.5 px-1 rounded-xl font-bold text-[11px] flex flex-col items-center justify-center gap-0.5 transition-all active:scale-95 cursor-pointer whitespace-nowrap ${hoverTintClass}`}
-            style={{
-              backgroundColor:
-                atelierUnlockableCount > 0 || !profile.claimedAtelierGrant ? subtleBg : 'transparent',
-              color: ink,
-            }}
-          >
-            <Sparkles
-              size={16}
-              style={{
-                color: atelierUnlockableCount > 0 ? '#10B981' : goldAccent,
-              }}
-            />
-            <span className="inline-flex items-center gap-0.5">
-              Atelier
-              {atelierUnlockableCount > 0 ? (
-                <span
-                  data-testid="title-atelier-ready-count"
-                  className="font-mono-num text-[10px]"
-                  style={{ color: '#10B981' }}
-                >
-                  ·{atelierUnlockableCount}
-                </span>
-              ) : (
-                !profile.claimedAtelierGrant && (
-                  <span className="font-mono-num text-[10px]" style={{ color: goldAccent }}>
-                    +
-                  </span>
-                )
-              )}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="nav-gear"
-            onClick={onOpenUpgrades}
-            className={`min-h-[48px] py-1.5 px-1 rounded-xl font-bold text-[11px] flex flex-col items-center justify-center gap-0.5 transition-all active:scale-95 cursor-pointer whitespace-nowrap ${hoverTintClass}`}
-            style={{ color: ink }}
-          >
-            <SlidersHorizontal size={16} />
-            <span>Gear</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="nav-progress"
-            onClick={onOpenProgress}
-            className={`min-h-[48px] py-1.5 px-1 rounded-xl font-bold text-[11px] flex flex-col items-center justify-center gap-0.5 transition-all active:scale-95 cursor-pointer whitespace-nowrap ${hoverTintClass}`}
-            style={{
-              backgroundColor: progressClaimable > 0 ? subtleBg : 'transparent',
-              color: ink,
-            }}
-          >
-            <Activity size={16} style={{ color: progressClaimable > 0 ? prismGate : ink }} />
-            <span className="inline-flex items-center gap-0.5">
-              Career
-              {progressClaimable > 0 && (
-                <span className="font-mono-num text-[10px]" style={{ color: prismGate }}>
-                  ·{progressClaimable}
-                </span>
-              )}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="nav-ranks"
-            onClick={onOpenRanks}
-            className={`min-h-[48px] py-1.5 px-1 rounded-xl font-bold text-[11px] flex flex-col items-center justify-center gap-0.5 transition-all active:scale-95 cursor-pointer whitespace-nowrap ${hoverTintClass}`}
-            style={{ color: ink }}
-          >
-            <BarChart3 size={16} />
-            <span>Ranks</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="nav-quests"
-            onClick={onOpenRewards}
-            className={`min-h-[48px] py-1.5 px-1 rounded-xl font-bold text-[11px] flex flex-col items-center justify-center gap-0.5 transition-all active:scale-95 cursor-pointer whitespace-nowrap ${hoverTintClass}`}
-            style={{
-              backgroundColor: questsClaimable > 0 ? subtleBg : 'transparent',
-              color: ink,
-            }}
-          >
-            <Gift size={16} style={{ color: questsClaimable > 0 ? sweetSpot : ink }} />
-            <span className="inline-flex items-center gap-0.5">
-              Quests
-              {questsClaimable > 0 && (
-                <span className="font-mono-num text-[10px]" style={{ color: sweetSpot }}>
-                  ·{questsClaimable}
-                </span>
-              )}
-            </span>
-          </button>
-        </div>
-
-        {/* Single-Line Keyboard & Touch Hint */}
+        {/* Single-Line Borderless Control Hint */}
         <p
-          className="text-[11px] sm:text-xs font-medium text-center"
+          className="text-[11px] sm:text-xs font-medium text-center tracking-wide"
           style={{ color: muted }}
         >
-          Hold Click or Space to Tether · Release on Gold Arc · P Pause
+          <span className="sm:hidden">Hold Anywhere to Tether · Release on Gold Arc</span>
+          <span className="hidden sm:inline">
+            Hold Click or Space to Tether · Release on Gold Arc · P Pause
+          </span>
         </p>
       </div>
     </div>

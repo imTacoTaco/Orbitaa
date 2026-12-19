@@ -9,6 +9,7 @@ import {
   getNextLoginStreakDay,
   getPilotMasteryBonuses,
   getRankFromXp,
+  getSeasonOdysseyProgress,
   getTrophyProgress,
   isTrophyReady,
   LOGIN_STREAK_REWARDS,
@@ -17,6 +18,7 @@ import {
   PlayerProfile,
 } from '../game/rules';
 import { GameSkin } from '../game/skins';
+import { getContrastInk, getUiChrome } from './uiTheme';
 
 interface ProgressionDrawerProps {
   profile: PlayerProfile;
@@ -46,6 +48,7 @@ export const ProgressionDrawer: React.FC<ProgressionDrawerProps> = ({
 
   const { ink, muted, surface, surfaceBorder, bgBottom, orbCore, sweetSpot, prismGate } =
     skin.palette;
+  const chrome = getUiChrome(skin);
 
   const rank = useMemo(() => getRankFromXp(profile.xp), [profile.xp]);
   const pilotBonuses = useMemo(() => getPilotMasteryBonuses(rank.level), [rank.level]);
@@ -55,6 +58,7 @@ export const ProgressionDrawer: React.FC<ProgressionDrawerProps> = ({
     [profile.bestAltitude]
   );
   const summary = useMemo(() => getCollectionSummary(profile), [profile]);
+  const odyssey = useMemo(() => getSeasonOdysseyProgress(profile, todayKey), [profile, todayKey]);
   const loginClaimable = canClaimLoginReward(profile, todayKey);
   const activeLoginDay = getNextLoginStreakDay(profile, todayKey);
   const readyTrophiesCount = MASTERY_TROPHIES.filter((t) => isTrophyReady(profile, t)).length;
@@ -120,9 +124,9 @@ export const ProgressionDrawer: React.FC<ProgressionDrawerProps> = ({
     { label: '60s Blitz Best', value: profile.bestBlitzScore.toLocaleString() },
     { label: 'Peak Altitude', value: `${profile.bestAltitude.toLocaleString()}m` },
     { label: 'Total Climbed', value: `${profile.totalAltitudeClimbed.toLocaleString()}m` },
+    { label: 'Odyssey Pass', value: `T${odyssey.currentTier}/${odyssey.maxTier}` },
+    { label: 'Days Checked In', value: `${profile.totalLoginDays || 0}d` },
     { label: 'Snap Accuracy', value: `${snapAccuracyPct}%` },
-    { label: 'Perfect Snaps', value: profile.totalPerfectSnaps.toLocaleString() },
-    { label: 'Prism Gates', value: profile.totalPrismGates.toLocaleString() },
     { label: 'Total Runs', value: profile.totalRunsPlayed.toLocaleString() },
   ];
 
@@ -137,7 +141,7 @@ export const ProgressionDrawer: React.FC<ProgressionDrawerProps> = ({
     <div
       className="fixed inset-0 z-40 flex items-end sm:items-center justify-center p-0 sm:p-6"
       style={{
-        backgroundColor: skin.isDark ? 'rgba(8, 10, 16, 0.78)' : 'rgba(24, 24, 27, 0.38)',
+        backgroundColor: chrome.backdropScrim,
       }}
       role="dialog"
       aria-modal="true"
@@ -147,14 +151,12 @@ export const ProgressionDrawer: React.FC<ProgressionDrawerProps> = ({
       }}
     >
       <div
-        className="animate-modal-enter w-full max-w-2xl max-h-[88vh] rounded-t-3xl sm:rounded-3xl border shadow-2xl flex flex-col overflow-hidden"
+        className="animate-modal-enter w-full max-w-2xl max-h-[88vh] rounded-t-xl sm:rounded-xl border shadow-2xl flex flex-col overflow-hidden"
         style={{
           backgroundColor: surface,
           borderColor: surfaceBorder,
           color: ink,
-          boxShadow: skin.isDark
-            ? '0 24px 60px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.09)'
-            : '0 20px 54px rgba(24, 24, 27, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.96)',
+          boxShadow: chrome.panelShadow,
         }}
       >
         {/* Header */}
@@ -258,7 +260,7 @@ export const ProgressionDrawer: React.FC<ProgressionDrawerProps> = ({
                       className="text-[11px] font-bold uppercase tracking-[0.12em]"
                       style={{ color: muted }}
                     >
-                      Pilot Mastery
+                      Pilot Mastery · Lv.1–100 Ladder
                     </p>
                     <h3 className="font-display font-extrabold text-xl mt-0.5">
                       Lv.{rank.level} {rank.title}
@@ -473,10 +475,10 @@ export const ProgressionDrawer: React.FC<ProgressionDrawerProps> = ({
                     data-testid="claim-login-streak"
                     onClick={onClaimLoginReward}
                     disabled={!loginClaimable}
-                    className="min-h-[42px] px-4 rounded-xl font-bold text-xs cursor-pointer disabled:opacity-55 disabled:cursor-default transition-transform active:scale-95 whitespace-nowrap"
+                    className="chamfer-sm min-h-[42px] px-4 font-display font-bold text-xs cursor-pointer disabled:opacity-55 disabled:cursor-default transition-transform active:scale-95 whitespace-nowrap"
                     style={{
                       backgroundColor: loginClaimable ? sweetSpot : surface,
-                      color: loginClaimable ? '#18181B' : muted,
+                      color: loginClaimable ? getContrastInk(sweetSpot) : muted,
                       border: loginClaimable ? 'none' : `1px solid ${surfaceBorder}`,
                     }}
                   >
@@ -646,10 +648,10 @@ export const ProgressionDrawer: React.FC<ProgressionDrawerProps> = ({
                       data-testid={`claim-trophy-${trophy.id}`}
                       onClick={() => onClaimTrophy(trophy.id)}
                       disabled={!ready}
-                      className="min-h-[42px] px-4 rounded-xl text-xs font-bold shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-default transition-transform active:scale-95 whitespace-nowrap"
+                      className="chamfer-sm min-h-[42px] px-4 font-display text-xs font-bold shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-default transition-transform active:scale-95 whitespace-nowrap"
                       style={{
                         backgroundColor: ready ? orbCore : surface,
-                        color: ready ? '#FFFFFF' : muted,
+                        color: ready ? chrome.ctaInk : muted,
                         border: ready ? 'none' : `1px solid ${surfaceBorder}`,
                       }}
                     >

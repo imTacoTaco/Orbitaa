@@ -4,6 +4,7 @@ import { DailyChallengeConfig } from '../game/prng';
 import { buildLeaderboard, LeaderboardTabMode, PlayerProfile } from '../game/rules';
 import { GameSkin, getSkinById } from '../game/skins';
 import { OrbPreviewGraphic } from './OrbPreviewGraphic';
+import { getUiChrome } from './uiTheme';
 
 interface LeaderboardDrawerProps {
   profile: PlayerProfile;
@@ -28,6 +29,7 @@ export const LeaderboardDrawer: React.FC<LeaderboardDrawerProps> = ({
   const [savedNotice, setSavedNotice] = useState(false);
 
   const { ink, muted, surface, surfaceBorder, orbCore, sweetSpot } = skin.palette;
+  const chrome = getUiChrome(skin);
 
   const entries = useMemo(
     () => buildLeaderboard(tab, profile, daily.dateKey),
@@ -57,7 +59,7 @@ export const LeaderboardDrawer: React.FC<LeaderboardDrawerProps> = ({
     <div
       className="fixed inset-0 z-40 flex items-end sm:items-center justify-center p-0 sm:p-6"
       style={{
-        backgroundColor: skin.isDark ? 'rgba(8, 10, 16, 0.74)' : 'rgba(24, 24, 27, 0.36)',
+        backgroundColor: chrome.backdropScrim,
       }}
       role="dialog"
       aria-modal="true"
@@ -67,11 +69,12 @@ export const LeaderboardDrawer: React.FC<LeaderboardDrawerProps> = ({
       }}
     >
       <div
-        className="w-full max-w-lg max-h-[86vh] rounded-t-3xl sm:rounded-3xl border shadow-2xl flex flex-col overflow-hidden"
+        className="animate-modal-enter w-full max-w-lg max-h-[86vh] rounded-t-xl sm:rounded-xl border shadow-2xl flex flex-col overflow-hidden"
         style={{
           backgroundColor: surface,
           borderColor: surfaceBorder,
           color: ink,
+          boxShadow: chrome.panelShadow,
         }}
       >
         {/* Header */}
@@ -182,10 +185,10 @@ export const LeaderboardDrawer: React.FC<LeaderboardDrawerProps> = ({
             </div>
             <button
               type="submit"
-              className="h-11 px-4 rounded-xl text-xs font-bold cursor-pointer transition-transform active:scale-95 shrink-0 whitespace-nowrap"
+              className="chamfer-sm h-11 px-4 font-display text-xs font-bold uppercase tracking-wider cursor-pointer transition-transform active:scale-95 shrink-0 whitespace-nowrap"
               style={{
                 backgroundColor: orbCore,
-                color: '#FFFFFF',
+                color: chrome.ctaInk,
               }}
             >
               {savedNotice ? 'Saved' : 'Save Name'}
@@ -232,7 +235,7 @@ export const LeaderboardDrawer: React.FC<LeaderboardDrawerProps> = ({
                       {entry.isPlayer && profile.atelierPassActive && (
                         <Crown
                           size={13}
-                          style={{ color: skin.isDark ? '#F59E0B' : '#B45309' }}
+                          style={{ color: chrome.gold }}
                           aria-label="Atelier Pass Member"
                         />
                       )}

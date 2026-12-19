@@ -1,6 +1,8 @@
-import React, { useMemo, useState } from 'react';
-import { Crown, Shield, Sparkles, TrendingUp } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Crown, Gem, Play, RotateCcw, Shield, Sparkles, TrendingUp } from 'lucide-react';
+import { normalizeMonetizationState } from '../game/monetization';
 import { SOUND_PROFILES } from '../game/audio';
+import { formatMissionTargetValue, getMissionByIndex } from '../game/missions';
 import {
   computeSnapAccuracyPct,
   formatShareSummary,
@@ -14,6 +16,7 @@ import {
 } from '../game/rules';
 import { GAME_SKINS, GameSkin } from '../game/skins';
 import { OrbPreviewGraphic } from './OrbPreviewGraphic';
+import { getUiChrome } from './uiTheme';
 
 interface PauseModalProps {
   skin: GameSkin;
@@ -46,25 +49,24 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onSelectScreenShake,
   onSelectSoundProfile,
 }) => {
-  const { ink, muted: mutedColor, surface, surfaceBorder, orbCore } = skin.palette;
+  const { ink, muted: mutedColor, surface, surfaceBorder } = skin.palette;
+  const chrome = getUiChrome(skin);
 
   return (
     <div
       className="fixed inset-0 z-30 flex items-center justify-center p-5"
-      style={{ backgroundColor: skin.isDark ? 'rgba(8, 11, 19, 0.78)' : 'rgba(24, 24, 27, 0.42)' }}
+      style={{ backgroundColor: chrome.backdropScrim }}
       role="dialog"
       aria-modal="true"
       aria-label="Game paused"
     >
       <div
-        className="animate-modal-enter w-full max-w-xs rounded-[28px] border p-6 shadow-2xl flex flex-col gap-4"
+        className="animate-modal-enter w-full max-w-xs rounded-xl border p-6 shadow-2xl flex flex-col gap-4"
         style={{
           backgroundColor: surface,
           borderColor: surfaceBorder,
           color: ink,
-          boxShadow: skin.isDark
-            ? '0 24px 56px rgba(0, 0, 0, 0.64), inset 0 1px 0 rgba(255, 255, 255, 0.1)'
-            : '0 20px 50px rgba(24, 24, 27, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.96)',
+          boxShadow: chrome.panelShadow,
         }}
       >
         <div className="text-center">
@@ -183,8 +185,8 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           <button
             type="button"
             onClick={onResume}
-            className="w-full h-12 rounded-2xl font-display font-extrabold text-base cursor-pointer transition-transform active:scale-[0.98]"
-            style={{ backgroundColor: orbCore, color: '#FFFFFF' }}
+            className="chamfer-cta w-full h-12 font-display font-extrabold text-base uppercase tracking-wider cursor-pointer transition-transform active:scale-[0.98]"
+            style={{ backgroundColor: chrome.ctaBg, color: chrome.ctaInk }}
           >
             Resume Flight
           </button>
@@ -192,7 +194,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             <button
               type="button"
               onClick={onRestart}
-              className="w-full h-11 rounded-2xl border font-bold text-xs cursor-pointer transition-transform active:scale-[0.98] whitespace-nowrap"
+              className="w-full h-11 rounded-lg border font-bold text-xs cursor-pointer transition-transform active:scale-[0.98] whitespace-nowrap"
               style={{ borderColor: surfaceBorder, color: ink }}
             >
               Restart Run
@@ -200,7 +202,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             <button
               type="button"
               onClick={onStartTutorial}
-              className="w-full h-11 rounded-2xl border font-bold text-xs cursor-pointer transition-transform active:scale-[0.98] whitespace-nowrap"
+              className="w-full h-11 rounded-lg border font-bold text-xs cursor-pointer transition-transform active:scale-[0.98] whitespace-nowrap"
               style={{ borderColor: surfaceBorder, color: ink }}
             >
               Flight School
@@ -220,15 +222,145 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   );
 };
 
+interface ReviveOfferModalProps {
+  skin: GameSkin;
+  score: number;
+  altitude: number;
+  noAdsOwned: boolean;
+  paused?: boolean;
+  onAcceptRevive: () => void;
+  onDeclineRevive: () => void;
+}
+
+const REVIVE_OFFER_SECONDS = 6;
+
+export const ReviveOfferModal: React.FC<ReviveOfferModalProps> = ({
+  skin,
+  score,
+  altitude,
+  noAdsOwned,
+  paused = false,
+  onAcceptRevive,
+  onDeclineRevive,
+}) => {
+  const [secondsLeft, setSecondsLeft] = useState<number>(REVIVE_OFFER_SECONDS);
+  const { ink, muted, surface, surfaceBorder, bgBottom, prismGate, sweetSpot } = skin.palette;
+  const chrome = getUiChrome(skin);
+
+  useEffect(() => {
+    if (paused) return;
+    const id = window.setInterval(() => {
+      setSecondsLeft((prev) => {
+        if (prev <= 0.1) {
+          window.clearInterval(id);
+          onDeclineRevive();
+          return 0;
+        }
+        return Math.max(0, Number((prev - 0.1).toFixed(1)));
+      });
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [paused, onDeclineRevive]);
+
+  const pct = Math.max(0, Math.min(1, secondsLeft / REVIVE_OFFER_SECONDS));
+
+  return (
+    <div
+      data-testid="revive-offer-modal"
+      className="fixed inset-0 z-30 flex items-center justify-center p-5"
+      style={{ backgroundColor: chrome.backdropScrim }}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Second-chance revive offer"
+    >
+      <div
+        className="animate-modal-enter w-full max-w-xs rounded-xl border p-6 shadow-2xl flex flex-col gap-4"
+        style={{
+          backgroundColor: surface,
+          borderColor: surfaceBorder,
+          color: ink,
+          boxShadow: chrome.panelShadow,
+        }}
+      >
+        <div className="text-center">
+          <span
+            className="text-[11px] font-extrabold uppercase tracking-[0.16em]"
+            style={{ color: noAdsOwned ? sweetSpot : prismGate }}
+          >
+            {noAdsOwned ? 'Founder Perk · Free Save' : 'Second Chance'}
+          </span>
+          <h2 className="font-display font-extrabold text-2xl tracking-tight mt-0.5">
+            Keep Climbing?
+          </h2>
+          <p className="text-xs font-semibold mt-1 tabular-nums" style={{ color: muted }}>
+            {score.toLocaleString()} pts · {altitude}m · 1.6s invulnerable boost
+          </p>
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <div
+            className="w-full h-2 rounded-full overflow-hidden"
+            style={{ backgroundColor: surfaceBorder }}
+          >
+            <div
+              className="h-full rounded-full origin-left transition-transform duration-100"
+              style={{
+                width: '100%',
+                transform: `scaleX(${pct})`,
+                backgroundColor: noAdsOwned ? sweetSpot : prismGate,
+              }}
+            />
+          </div>
+          <span
+            className="text-[11px] font-mono-num font-bold text-center tabular-nums"
+            style={{ color: muted }}
+          >
+            {Math.ceil(secondsLeft)}s remaining
+          </span>
+        </div>
+
+        <div className="flex flex-col gap-2">
+          <button
+            type="button"
+            data-testid="revive-accept-btn"
+            onClick={onAcceptRevive}
+            className="chamfer-cta w-full min-h-[48px] px-4 font-display font-extrabold text-sm uppercase tracking-wider inline-flex items-center justify-center gap-2 cursor-pointer transition-transform active:scale-[0.98]"
+            style={{
+              backgroundColor: noAdsOwned ? sweetSpot : chrome.ctaBg,
+              color: noAdsOwned ? '#07111B' : chrome.ctaInk,
+            }}
+          >
+            {noAdsOwned ? <RotateCcw size={16} /> : <Play size={15} fill="currentColor" />}
+            <span>{noAdsOwned ? 'Instant Revive (Free)' : 'Continue · Watch Video'}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="revive-decline-btn"
+            onClick={onDeclineRevive}
+            className="w-full min-h-[40px] rounded-xl text-xs font-bold cursor-pointer transition-opacity hover:opacity-75"
+            style={{ color: muted, backgroundColor: bgBottom }}
+          >
+            No Thanks · End Run
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 interface GameOverModalProps {
   summary: RunSummary;
   growth?: RunGrowthInsights | null;
   profile: PlayerProfile;
   skin: GameSkin;
   hasNextMission?: boolean;
+  doubleShardsClaimedThisRun?: boolean;
+  onDoubleRunShards?: () => void;
   onPlayAgain: () => void;
   onNextMission?: () => void;
   onActivateFreeShield: () => void;
+  onOpenShop: () => void;
   onOpenSkins: () => void;
   onOpenUpgrades: () => void;
   onOpenProgress: () => void;
@@ -242,20 +374,24 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   profile,
   skin,
   hasNextMission = false,
+  doubleShardsClaimedThisRun = false,
+  onDoubleRunShards,
   onPlayAgain,
   onNextMission,
   onActivateFreeShield,
+  onOpenShop,
   onOpenSkins,
   onOpenUpgrades,
   onOpenProgress,
   onOpenRanks,
   onExitToTitle,
 }) => {
+  const noAdsOwned = normalizeMonetizationState(profile.monetization).noAdsOwned;
+  const bonusDoubleAmount = Math.max(25, Math.round(summary.shardsEarned));
   const [copied, setCopied] = useState(false);
-  const { ink, muted, surface, surfaceBorder, bgBottom, orbCore, sweetSpot, prismGate } =
-    skin.palette;
-
-  const goldAccent = skin.isDark ? '#F59E0B' : '#B45309';
+  const { ink, muted, surface, surfaceBorder, bgBottom, sweetSpot, prismGate } = skin.palette;
+  const chrome = getUiChrome(skin);
+  const goldAccent = chrome.gold;
   const nextUnlock = useMemo(() => getNextUnlockNudge(profile), [profile]);
   const nextUnlockSkin = useMemo(() => {
     if (!nextUnlock || nextUnlock.category !== 'Theme') return null;
@@ -265,6 +401,9 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   const isMission = summary.mode === 'mission';
   const isMissionCleared = isMission && summary.missionCleared === true;
   const missionNum = (summary.missionIndex ?? 0) + 1;
+  const mission = isMission ? getMissionByIndex(summary.missionIndex ?? 0) : null;
+  const achievedMissionMetric = summary.missionMetric ?? 0;
+  const missionStarsEarned = summary.missionStars ?? 0;
 
   const headerEyebrow = isMission
     ? isMissionCleared
@@ -295,20 +434,18 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   return (
     <div
       className="fixed inset-0 z-30 flex items-center justify-center p-4 sm:p-5"
-      style={{ backgroundColor: skin.isDark ? 'rgba(8, 11, 19, 0.80)' : 'rgba(24, 24, 27, 0.44)' }}
+      style={{ backgroundColor: chrome.backdropScrim }}
       role="dialog"
       aria-modal="true"
       aria-label="Run results"
     >
       <div
-        className="animate-modal-enter w-full max-w-sm max-h-[92vh] overflow-y-auto thin-scroll rounded-[28px] border p-6 shadow-2xl flex flex-col gap-4"
+        className="animate-modal-enter w-full max-w-sm max-h-[92vh] overflow-y-auto thin-scroll rounded-xl border p-6 shadow-2xl flex flex-col gap-4"
         style={{
           backgroundColor: surface,
           borderColor: surfaceBorder,
           color: ink,
-          boxShadow: skin.isDark
-            ? '0 24px 56px rgba(0, 0, 0, 0.64), inset 0 1px 0 rgba(255, 255, 255, 0.1)'
-            : '0 20px 50px rgba(24, 24, 27, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.96)',
+          boxShadow: chrome.panelShadow,
         }}
       >
         {/* Header */}
@@ -450,6 +587,88 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
                 <Crown size={12} />
                 +25% Pass
               </span>
+            )}
+          </div>
+        )}
+
+        {/* Mission Debrief Card: Exact Star Thresholds & Tactical Retry Tip */}
+        {isMission && mission && (
+          <div
+            data-testid="gameover-mission-debrief"
+            className="rounded-2xl border p-3 flex flex-col gap-2"
+            style={{
+              backgroundColor: bgBottom,
+              borderColor: isMissionCleared ? goldAccent : surfaceBorder,
+            }}
+          >
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-extrabold truncate">
+                Ch.{mission.chapter} · {mission.name}
+              </span>
+              <span
+                className="font-mono-num text-[11px] font-bold shrink-0"
+                style={{ color: isMissionCleared ? goldAccent : prismGate }}
+              >
+                {formatMissionTargetValue(mission.goalType, achievedMissionMetric)}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5 text-[10.5px] font-bold tabular-nums">
+              {[
+                { stars: 1, label: '★', target: mission.goalTarget },
+                { stars: 2, label: '★★', target: mission.twoStarTarget },
+                { stars: 3, label: '★★★', target: mission.threeStarTarget },
+              ].map((tier) => {
+                const met = achievedMissionMetric >= tier.target;
+                return (
+                  <div
+                    key={tier.stars}
+                    className="rounded-xl border px-2 py-1.5 flex flex-col items-center text-center"
+                    style={{
+                      borderColor: met ? goldAccent : surfaceBorder,
+                      backgroundColor: met
+                        ? skin.isDark
+                          ? 'rgba(245, 158, 11, 0.12)'
+                          : 'rgba(180, 83, 9, 0.08)'
+                        : 'transparent',
+                    }}
+                  >
+                    <span style={{ color: met ? goldAccent : muted }}>{tier.label}</span>
+                    <span className="font-mono-num text-[11px] mt-0.5" style={{ color: ink }}>
+                      {formatMissionTargetValue(mission.goalType, tier.target)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            {!isMissionCleared ? (
+              <div className="flex flex-col gap-0.5 text-[11px] leading-snug">
+                <p className="font-bold" style={{ color: ink }}>
+                  Short by{' '}
+                  {formatMissionTargetValue(
+                    mission.goalType,
+                    Math.max(1, mission.goalTarget - achievedMissionMetric)
+                  )}{' '}
+                  for ★ Clear
+                </p>
+                <p style={{ color: muted }}>Tip: {mission.tacticalNote}</p>
+              </div>
+            ) : missionStarsEarned < 3 ? (
+              <p className="text-[11px] leading-snug" style={{ color: muted }}>
+                Next star target:{' '}
+                <span className="font-bold" style={{ color: ink }}>
+                  {formatMissionTargetValue(
+                    mission.goalType,
+                    missionStarsEarned === 1 ? mission.twoStarTarget : mission.threeStarTarget
+                  )}
+                </span>{' '}
+                ({missionStarsEarned === 1 ? '★★' : '★★★'} Mastery).
+              </p>
+            ) : (
+              <p className="text-[11px] font-bold" style={{ color: goldAccent }}>
+                Perfect 3-Star Mastery achieved on {mission.name}.
+              </p>
             )}
           </div>
         )}
@@ -624,6 +843,48 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           </div>
         )}
 
+        {/* Opt-In 2x Run Shards Reward Hook */}
+        {onDoubleRunShards && (
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 min-w-0">
+              <Gem size={16} style={{ color: goldAccent }} className="shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs font-bold">2× Flight Shards</p>
+                <p className="text-[11px]" style={{ color: muted }}>
+                  {doubleShardsClaimedThisRun
+                    ? `Bonus +${bonusDoubleAmount} Shards claimed`
+                    : noAdsOwned
+                      ? `Founder instant bonus: +${bonusDoubleAmount} Shards`
+                      : `Watch optional video for +${bonusDoubleAmount} Shards`}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="gameover-double-shards-btn"
+              onClick={onDoubleRunShards}
+              disabled={doubleShardsClaimedThisRun}
+              className="min-h-[38px] px-3.5 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-55 disabled:cursor-default transition-transform active:scale-95 whitespace-nowrap"
+              style={{
+                borderColor: doubleShardsClaimedThisRun ? surfaceBorder : goldAccent,
+                backgroundColor: doubleShardsClaimedThisRun ? 'transparent' : goldAccent,
+                color: doubleShardsClaimedThisRun ? muted : '#0B0F1A',
+              }}
+            >
+              {!doubleShardsClaimedThisRun && !noAdsOwned && (
+                <Play size={12} fill="currentColor" />
+              )}
+              <span>
+                {doubleShardsClaimedThisRun
+                  ? 'Claimed'
+                  : noAdsOwned
+                    ? `Claim +${bonusDoubleAmount}`
+                    : `2× (+${bonusDoubleAmount})`}
+              </span>
+            </button>
+          </div>
+        )}
+
         {/* Free Kinetic Shield Perk Trigger */}
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
@@ -659,15 +920,15 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
                 type="button"
                 data-start="true"
                 onClick={onNextMission}
-                className="flex-1 h-12 rounded-2xl font-display font-extrabold text-base cursor-pointer transition-transform active:scale-[0.98] whitespace-nowrap"
-                style={{ backgroundColor: orbCore, color: '#FFFFFF' }}
+                className="chamfer-cta flex-1 h-12 font-display font-extrabold text-base uppercase tracking-wider cursor-pointer transition-transform active:scale-[0.98] whitespace-nowrap"
+                style={{ backgroundColor: chrome.ctaBg, color: chrome.ctaInk }}
               >
                 Next Mission
               </button>
               <button
                 type="button"
                 onClick={onPlayAgain}
-                className="px-4 h-12 rounded-2xl border font-bold text-sm cursor-pointer transition-transform active:scale-95 whitespace-nowrap"
+                className="px-4 h-12 rounded-lg border font-bold text-sm cursor-pointer transition-transform active:scale-95 whitespace-nowrap"
                 style={{ borderColor: surfaceBorder, color: ink }}
               >
                 Replay
@@ -678,8 +939,8 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
               type="button"
               data-start="true"
               onClick={onPlayAgain}
-              className="w-full h-12 rounded-2xl font-display font-extrabold text-base cursor-pointer transition-transform active:scale-[0.98]"
-              style={{ backgroundColor: orbCore, color: '#FFFFFF' }}
+              className="chamfer-cta w-full h-12 font-display font-extrabold text-base uppercase tracking-wider cursor-pointer transition-transform active:scale-[0.98]"
+              style={{ backgroundColor: chrome.ctaBg, color: chrome.ctaInk }}
             >
               {isMission ? 'Try Again' : 'Fly Again'}
             </button>
@@ -696,11 +957,11 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={onOpenProgress}
+              onClick={onOpenShop}
               className="min-h-[42px] px-1.5 rounded-xl border text-xs font-bold cursor-pointer transition-transform active:scale-95 whitespace-nowrap"
-              style={{ borderColor: surfaceBorder, color: ink }}
+              style={{ borderColor: goldAccent, color: ink }}
             >
-              Career
+              Store
             </button>
             <button
               type="button"
@@ -714,20 +975,33 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
               type="button"
               onClick={onOpenSkins}
               className="min-h-[42px] px-1.5 rounded-xl border text-xs font-bold cursor-pointer transition-transform active:scale-95 whitespace-nowrap"
-              style={{ borderColor: goldAccent, color: ink }}
+              style={{ borderColor: surfaceBorder, color: ink }}
             >
               Atelier
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={onExitToTitle}
-            className="w-full h-9 text-xs font-semibold cursor-pointer transition-opacity hover:opacity-75"
-            style={{ color: muted }}
-          >
-            Return to Title
-          </button>
+          <div className="flex items-center justify-center gap-4">
+            <button
+              type="button"
+              onClick={onOpenProgress}
+              className="h-9 text-xs font-semibold cursor-pointer transition-opacity hover:opacity-75"
+              style={{ color: muted }}
+            >
+              Career
+            </button>
+            <span style={{ color: surfaceBorder }} aria-hidden="true">
+              ·
+            </span>
+            <button
+              type="button"
+              onClick={onExitToTitle}
+              className="h-9 text-xs font-semibold cursor-pointer transition-opacity hover:opacity-75"
+              style={{ color: muted }}
+            >
+              Return to Title
+            </button>
+          </div>
         </div>
       </div>
     </div>

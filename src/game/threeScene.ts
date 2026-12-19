@@ -11,6 +11,18 @@ import {
   WORLD_HALF_WIDTH,
 } from './rules';
 import {
+  computeAltitudeAtmosphere,
+  computeAltitudePace,
+} from './altitudeAtmosphere';
+import {
+  AuraParticleSample,
+  evaluateOrbAuraParticle,
+  MAX_ORB_AURA_GLINTS,
+  MAX_ORB_AURA_SHARDS,
+  OrbParticleAuraConfig,
+  resolveOrbParticleAuraConfig,
+} from './auraParticles';
+import {
   BACKGROUND_WORLDS,
   BackgroundWorld,
   BackgroundWorldId,
@@ -21,6 +33,12 @@ import {
   OrbShape,
   TrailStyleId,
 } from './skins';
+import {
+  detectMobileTouchDevice,
+  DeviceRenderProfile,
+  resolveDeviceRenderProfile,
+  stepAdaptiveDpr,
+} from './performanceProfile';
 
 export const WORLD_TO_3D = 0.05; // 20 gameplay px = 1.0 Three.js unit
 
@@ -86,6 +104,8 @@ export interface SceneFrameState {
   tetherFlex: number;
   orbitAngle: number;
   abyssY: number;
+  altitude: number;
+  mapSpeedMultiplier?: number;
   bestAltitude: number;
   anchors: AnchorNode[];
   shards: ShardPickup[];
@@ -141,6 +161,22 @@ const _col = new THREE.Color();
 const _col2 = new THREE.Color();
 const _trailBaseCol = new THREE.Color();
 const _trailAccentCol = new THREE.Color();
+const _auraPalette: [THREE.Color, THREE.Color, THREE.Color] = [
+  new THREE.Color(),
+  new THREE.Color(),
+  new THREE.Color(),
+];
+const _auraSample: AuraParticleSample = {
+  x: 0,
+  y: 0,
+  z: 0,
+  scale: 0,
+  opacity: 0,
+  rotX: 0,
+  rotY: 0,
+  rotZ: 0,
+  colorIndex: 0,
+};
 
 function detectSoftwareWebGL(): boolean {
   if (typeof document === 'undefined') return true;
@@ -206,14 +242,17 @@ function createAtmosphericBackdropMaterial(): THREE.ShaderMaterial {
     depthTest: false,
     fog: false,
     uniforms: {
-      uTopColor: { value: new THREE.Color('#EFE9DF') },
-      uBottomColor: { value: new THREE.Color('#FAF7F2') },
-      uAccentColor: { value: new THREE.Color('#F59E0B') },
-      uSecondaryColor: { value: new THREE.Color('#06B6D4') },
+      uTopColor: { value: new THREE.Color('#07111B') },
+      uBottomColor: { value: new THREE.Color('#0F2230') },
+      uAccentColor: { value: new THREE.Color('#FFCA3A') },
+      uSecondaryColor: { value: new THREE.Color('#2EE6B8') },
       uTime: { value: 0 },
+      uFlowTime: { value: 0 },
       uScrollY: { value: 0 },
-      uIsDark: { value: 0 },
+      uIsDark: { value: 1 },
       uFever: { value: 0 },
+      uStarIntensity: { value: 0 },
+      uSlipstream: { value: 0 },
     },
     vertexShader: `
       varying vec2 vUv;
@@ -228,43 +267,166 @@ function createAtmosphericBackdropMaterial(): THREE.ShaderMaterial {
       uniform vec3 uAccentColor;
       uniform vec3 uSecondaryColor;
       uniform float uTime;
+      uniform float uFlowTime;
       uniform float uScrollY;
       uniform float uIsDark;
       uniform float uFever;
+      uniform float uStarIntensity;
+      uniform float uSlipstream;
       varying vec2 vUv;
+
+      float hash21(vec2 p) {
+        p = fract(p * vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+      }
 
       void main() {
         float y = clamp(vUv.y, 0.0, 1.0);
         vec3 base = mix(uBottomColor, uTopColor, smoothstep(0.05, 0.95, y));
 
-        // Gentle atmospheric silk bands that drift with ascent
-        float wave1 = sin(vUv.x * 5.2 + uTime * 0.24 + y * 2.4 + uScrollY * 0.04) * 0.5 + 0.5;
-        float wave2 = cos(vUv.x * 3.6 - uTime * 0.18 + y * 4.2 - uScrollY * 0.025) * 0.5 + 0.5;
-        float ribbon = smoothstep(0.32, 0.88, wave1 * 0.58 + wave2 * 0.42);
+        // Whisper-soft architectural light washes that glide faster as you climb higher
+        float wave1 = sin(vUv.x * 3.6 + uFlowTime * 0.22 + y * 1.8 + uScrollY * 0.03) * 0.5 + 0.5;
+        float wave2 = cos(vUv.x * 2.4 - uFlowTime * 0.16 + y * 3.0 - uScrollY * 0.022) * 0.5 + 0.5;
+        float ribbon = smoothstep(0.28, 0.92, wave1 * 0.55 + wave2 * 0.45);
 
         // Soft studio spotlight framing the central orbital corridor
-        vec2 centerDelta = (vUv - vec2(0.5, 0.52)) * vec2(1.35, 1.0);
+        vec2 centerDelta = (vUv - vec2(0.5, 0.52)) * vec2(1.3, 1.0);
         float centerDist = length(centerDelta);
-        float spotlight = exp(-centerDist * centerDist * 3.8);
+        float spotlight = exp(-centerDist * centerDist * 3.4);
 
-        float accentStrength = mix(0.085, 0.20, uIsDark) + uFever * 0.08;
-        float secondaryStrength = mix(0.055, 0.14, uIsDark);
+        float accentStrength = mix(0.06, 0.145, uIsDark) + uFever * 0.065 + uStarIntensity * 0.035;
+        float secondaryStrength = mix(0.04, 0.095, uIsDark) + uStarIntensity * 0.025;
 
         vec3 col = base;
-        col = mix(col, uAccentColor, ribbon * accentStrength * (0.45 + 0.55 * y));
-        col = mix(col, uSecondaryColor, (1.0 - ribbon) * secondaryStrength * (1.0 - y * 0.5));
+        col = mix(col, uAccentColor, ribbon * accentStrength * (0.42 + 0.58 * y));
+        col = mix(col, uSecondaryColor, (1.0 - ribbon) * secondaryStrength * (1.0 - y * 0.45));
 
         // Subtle luminous center veil vs soft perimeter vignette for gallery depth
-        vec3 spotTint = mix(vec3(1.0, 0.99, 0.97), uAccentColor * 0.75 + vec3(0.25), uIsDark);
-        col = mix(col, spotTint, spotlight * mix(0.18, 0.10, uIsDark));
+        vec3 spotTint = mix(vec3(1.0, 0.995, 0.985), uAccentColor * 0.55 + vec3(0.22), uIsDark);
+        col = mix(col, spotTint, spotlight * mix(0.14, 0.08, uIsDark));
 
-        float vignette = smoothstep(0.45, 1.08, centerDist);
-        col *= mix(1.0, mix(0.92, 0.74, uIsDark), vignette);
+        // Upper-atmosphere vertical slipstream currents that build as climbing speed escalates
+        if (uSlipstream > 0.005) {
+          float colId = floor(vUv.x * 28.0);
+          float colFract = fract(vUv.x * 28.0);
+          float seed = hash21(vec2(colId, 7.13));
+          float streakSpeed = (0.75 + seed * 0.85) * uFlowTime + uScrollY * 0.065;
+          float streakY = fract(vUv.y * (1.4 + seed * 1.1) + streakSpeed);
+          float streakLine = smoothstep(0.42, 0.5, colFract) * (1.0 - smoothstep(0.5, 0.58, colFract));
+          float streakTail = smoothstep(0.0, 0.35, streakY) * (1.0 - smoothstep(0.35, 0.82, streakY));
+          float edgeMask = smoothstep(0.16, 0.48, abs(vUv.x - 0.5));
+          float streakAlpha = streakLine * streakTail * edgeMask * uSlipstream * mix(0.16, 0.24, uIsDark);
+          vec3 streakCol = mix(vec3(1.0), uAccentColor * 0.65 + vec3(0.35), 0.5);
+          col = mix(col, streakCol, streakAlpha);
+        }
+
+        // High-altitude celestial starlight shimmer emerging past Stratosphere
+        if (uStarIntensity > 0.005) {
+          vec2 starGrid = vec2(vUv.x * 24.0, vUv.y * 15.0 + uScrollY * 0.045);
+          vec2 cell = floor(starGrid);
+          vec2 f = fract(starGrid) - 0.5;
+          float rnd = hash21(cell);
+          if (rnd > 0.78) {
+            vec2 jitter = (vec2(hash21(cell + 19.3), hash21(cell + 47.1)) - 0.5) * 0.6;
+            float d = length(f - jitter);
+            float twinkle = 0.62 + 0.38 * sin(uTime * (1.8 + rnd * 2.6) + rnd * 18.0);
+            float starDot = smoothstep(0.085, 0.012, d) * twinkle * smoothstep(0.12, 0.88, y);
+            vec3 starColor = mix(vec3(1.0, 0.99, 0.96), uAccentColor * 0.4 + vec3(0.6), 0.35);
+            float starAlpha = starDot * uStarIntensity * mix(0.42, 0.82, uIsDark);
+            col = mix(col, starColor, starAlpha);
+          }
+        }
+
+        float vignette = smoothstep(0.48, 1.12, centerDist);
+        col *= mix(1.0, mix(0.94, 0.78, uIsDark), vignette);
 
         gl_FragColor = vec4(col, 1.0);
       }
     `,
   });
+}
+
+function createBeachballTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    const colors = ['#F43F5E', '#FFFBEB', '#06B6D4', '#FFFBEB', '#F59E0B', '#FFFBEB'];
+    const stripeW = c.width / colors.length;
+    colors.forEach((hex, idx) => {
+      ctx.fillStyle = hex;
+      ctx.fillRect(idx * stripeW, 0, Math.ceil(stripeW) + 1, c.height);
+    });
+    // Crisp white polar buttons
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, c.width, 16);
+    ctx.fillRect(0, c.height - 16, c.width, 16);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createVoxelTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    // Rich mineral terracotta base with subtle clean pixel facets
+    ctx.fillStyle = '#8C5E3C';
+    ctx.fillRect(0, 0, 64, 64);
+    const earth = ['#7A4F30', '#9D6D47', '#6E4528'];
+    for (let y = 16; y < 64; y += 8) {
+      for (let x = 0; x < 64; x += 8) {
+        ctx.fillStyle = earth[((x * 3 + y * 5) / 8) % earth.length | 0];
+        ctx.fillRect(x, y, 8, 8);
+      }
+    }
+    // Crisp emerald grass cap with stepped edge
+    ctx.fillStyle = '#22C55E';
+    ctx.fillRect(0, 0, 64, 18);
+    ctx.fillStyle = '#16A34A';
+    for (let x = 0; x < 64; x += 8) {
+      const h = (x / 8) % 2 === 0 ? 8 : 4;
+      ctx.fillRect(x, 16, 8, h);
+    }
+    ctx.fillStyle = '#4ADE80';
+    for (let x = 0; x < 64; x += 16) {
+      ctx.fillRect(x, 0, 8, 8);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createDiscoMosaicTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#1E293B';
+    ctx.fillRect(0, 0, c.width, c.height);
+    const tones = ['#F8FAFC', '#E2E8F0', '#CBD5E1', '#F1F5F9', '#94A3B8'];
+    for (let y = 0; y < c.height; y += 16) {
+      for (let x = 0; x < c.width; x += 16) {
+        ctx.fillStyle = tones[((x * 7 + y * 13) >> 4) % tones.length];
+        ctx.fillRect(x + 1, y + 1, 14, 14);
+      }
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 function createFresnelRimMaterial(colorHex: string): THREE.ShaderMaterial {
@@ -299,6 +461,82 @@ function createFresnelRimMaterial(colorHex: string): THREE.ShaderMaterial {
         float fresnel = pow(1.0 - max(0.0, dot(n, v)), uPower);
         float alpha = clamp(fresnel * uIntensity, 0.0, 0.88);
         gl_FragColor = vec4(uColor, alpha);
+      }
+    `,
+  });
+}
+
+function createAuraGlintShaderMaterial(pixelRatio: number): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.NormalBlending,
+    uniforms: {
+      uPixelRatio: { value: pixelRatio },
+      uIsDark: { value: 0.0 },
+      uShape: { value: 1.0 },
+    },
+    vertexShader: `
+      attribute vec3 aColor;
+      attribute float aSize;
+      attribute float aOpacity;
+      uniform float uPixelRatio;
+      varying vec3 vColor;
+      varying float vOpacity;
+      void main() {
+        vColor = aColor;
+        vOpacity = aOpacity;
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mvPosition;
+        float distScale = 275.0 / max(6.0, -mvPosition.z);
+        gl_PointSize = clamp(aSize * uPixelRatio * distScale, 0.0, 42.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uIsDark;
+      uniform float uShape;
+      varying vec3 vColor;
+      varying float vOpacity;
+      void main() {
+        if (vOpacity <= 0.01) discard;
+        vec2 p = gl_PointCoord * 2.0 - 1.0;
+        float r = length(p);
+        if (r > 1.0) discard;
+
+        float mask = 0.0;
+        float core = 0.0;
+
+        if (uShape < 0.5) {
+          // 0: Pearlescent hollow micro-bubble with specular highlight dot
+          float rim = smoothstep(0.98, 0.72, r) * smoothstep(0.46, 0.76, r);
+          float fill = smoothstep(0.92, 0.0, r) * 0.24;
+          float spec = exp(-dot(p - vec2(-0.3, -0.3), p - vec2(-0.3, -0.3)) * 18.0);
+          mask = clamp(rim * 0.9 + fill + spec * 0.85, 0.0, 1.0);
+          core = spec;
+        } else if (uShape < 1.5) {
+          // 1: Crisp 4-point horological jewelry star glint
+          vec2 ap = abs(p);
+          float crossRay = exp(-ap.x * 11.5) * exp(-ap.y * 2.2) + exp(-ap.y * 11.5) * exp(-ap.x * 2.2);
+          float diag = exp(-(ap.x + ap.y) * 5.2);
+          float centerDot = exp(-r * r * 14.0);
+          mask = clamp((crossRay * 0.75 + diag * 0.45 + centerDot * 0.9) * smoothstep(1.0, 0.65, r), 0.0, 1.0);
+          core = centerDot;
+        } else {
+          // 2: Sharp faceted diamond / ember spark
+          float manhattan = abs(p.x) + abs(p.y);
+          float facet = smoothstep(0.96, 0.34, manhattan);
+          float halo = exp(-r * r * 4.8) * 0.42;
+          float centerDot = exp(-manhattan * 5.5);
+          mask = clamp(facet * 0.88 + halo, 0.0, 1.0);
+          core = centerDot;
+        }
+
+        // Adapt jewel contrast: deeper saturated edges on light alabaster, radiant highlight on dark worlds
+        vec3 baseCol = mix(vColor * 0.84, vColor * 1.15, uIsDark);
+        vec3 finalCol = mix(baseCol, vec3(1.0, 0.99, 0.96), core * mix(0.62, 0.88, uIsDark));
+        float alpha = clamp(mask * vOpacity * mix(0.86, 0.98, uIsDark), 0.0, 1.0);
+        if (alpha <= 0.015) discard;
+        gl_FragColor = vec4(finalCol, alpha);
       }
     `,
   });
@@ -579,9 +817,16 @@ interface AnchorMeshSlot {
 
 interface ShardMeshSlot {
   group: THREE.Group;
-  crystal: THREE.Mesh;
-  band: THREE.Mesh;
-  crownPoints: THREE.Mesh;
+  shardGroup: THREE.Group;
+  shardGem: THREE.Mesh;
+  shardHalo: THREE.Mesh;
+  shardGlow: THREE.Mesh;
+  shieldGroup: THREE.Group;
+  shieldCrest: THREE.Mesh;
+  shieldRing: THREE.Mesh;
+  crownGroup: THREE.Group;
+  crownDiadem: THREE.Group;
+  crownHalo: THREE.Mesh;
 }
 
 interface GateMeshSlot {
@@ -595,6 +840,7 @@ interface GateMeshSlot {
 interface HazardMeshSlot {
   group: THREE.Group;
   core: THREE.Mesh;
+  collar: THREE.Mesh;
   spikesGroup: THREE.Group;
   warningRing: THREE.Mesh;
 }
@@ -620,14 +866,21 @@ const HAZARD_POOL_SIZE = 12;
 const TRAIL_POOL_SIZE = 32;
 const PARTICLE_POOL_SIZE = 260;
 const RING_POOL_SIZE = 34;
-const CORRIDOR_RING_COUNT = 8;
-const BG_PROP_COUNT = 56;
-const BG_MOTE_COUNT = 72;
-const BG_SPAN_Y = 76;
+const CORRIDOR_RING_COUNT = 7;
+const BG_PROP_COUNT = 20;
+const BG_SECONDARY_COUNT = 10;
+const BG_MOTE_COUNT = 34;
+const BG_SPAN_Y = 78;
 
 export class OrbitaThreeRenderer {
   public readonly isSoftwareGl: boolean;
+  public readonly renderProfile: DeviceRenderProfile;
   private renderer: THREE.WebGLRenderer;
+  private currentWebGlDpr = 1;
+  private perfFrameAccumMs = 0;
+  private perfFrameCount = 0;
+  private lastCorridorBaseIndex = Number.NaN;
+  private sweetArcGeoCache = new Map<number, THREE.TorusGeometry>();
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private envRT: THREE.WebGLRenderTarget | null = null;
@@ -661,14 +914,19 @@ export class OrbitaThreeRenderer {
   private sweetMat: THREE.MeshStandardMaterial;
   private trackMat: THREE.MeshBasicMaterial;
   private anchorBodyMat: THREE.MeshStandardMaterial;
+  private anchorCollarMat: THREE.MeshStandardMaterial;
   private anchorClassicMat: THREE.MeshStandardMaterial;
   private anchorPulseMat: THREE.MeshStandardMaterial;
   private anchorDrifterMat: THREE.MeshStandardMaterial;
   private anchorWarpMat: THREE.MeshStandardMaterial;
   private anchorStartMat: THREE.MeshStandardMaterial;
   private shardMat: THREE.MeshPhysicalMaterial;
+  private shardHaloMat: THREE.MeshStandardMaterial;
+  private shardGlowMat: THREE.MeshBasicMaterial;
   private shieldPickupMat: THREE.MeshPhysicalMaterial;
+  private shieldInlayMat: THREE.MeshStandardMaterial;
   private crownMat: THREE.MeshPhysicalMaterial;
+  private crownGemMat: THREE.MeshPhysicalMaterial;
   private gatePylonMat: THREE.MeshPhysicalMaterial;
   private gateBeamMat: THREE.MeshBasicMaterial;
   private hazardCoreMat: THREE.MeshStandardMaterial;
@@ -677,16 +935,19 @@ export class OrbitaThreeRenderer {
   private bgPropMat: THREE.MeshStandardMaterial;
   private bgMoteMat: THREE.MeshBasicMaterial;
 
+  // Cached procedural textures for sculpted orbs
+  private beachballTex: THREE.CanvasTexture | null = null;
+  private voxelTex: THREE.CanvasTexture | null = null;
+  private discoTex: THREE.CanvasTexture | null = null;
+
   // Hero orb composite group
   private heroGroup: THREE.Group;
-  private heroBodyMesh: THREE.Mesh;
+  private heroBodyGroup: THREE.Group;
   private heroFresnelMesh: THREE.Mesh;
   private heroFresnelMat: THREE.ShaderMaterial;
   private heroGlowDisc: THREE.Mesh;
   private heroGlowMat: THREE.MeshBasicMaterial;
   private heroGimbalOuter: THREE.Mesh;
-  private heroGimbalInner: THREE.Mesh;
-  private heroCoreLightMesh: THREE.Mesh;
   private heroShieldDome: THREE.Mesh;
   private heroFeverGroup: THREE.Group;
   private heroAuraGroup: THREE.Group;
@@ -698,7 +959,19 @@ export class OrbitaThreeRenderer {
   private auraSprinklesGroup: THREE.Group;
   private auraDiamondHandsGroup: THREE.Group;
   private auraAlertPingGroup: THREE.Group;
-  private currentOrbShape: OrbShape;
+  private currentOrbShape: OrbShape | null = null;
+
+  // Bespoke 3D particle aura pools for high-tier collectible orbs (zero-GC)
+  private orbAuraConfig: OrbParticleAuraConfig;
+  private heroAuraShardMat: THREE.MeshStandardMaterial;
+  private heroAuraShardMesh: THREE.InstancedMesh;
+  private heroAuraGlintGeo: THREE.BufferGeometry;
+  private heroAuraGlintMat: THREE.ShaderMaterial;
+  private heroAuraGlintPoints: THREE.Points;
+  private heroAuraGlintPos: Float32Array;
+  private heroAuraGlintCol: Float32Array;
+  private heroAuraGlintSize: Float32Array;
+  private heroAuraGlintOpacity: Float32Array;
 
   // Sculpted 3D Title Astrolabe Stage
   private titleStageGroup: THREE.Group;
@@ -745,14 +1018,22 @@ export class OrbitaThreeRenderer {
   private bgSecondaryMeta: WorldPropMeta[] = [];
   private bgMoteMeta: WorldPropMeta[] = [];
 
-  // Smooth camera state
+  // Smooth camera & dynamic altitude atmosphere state
   private smoothCamY = 0;
+  private prevSmoothCamY = 0;
   private smoothCamX = 0;
   private smoothFov = 46;
   private smoothStudioShiftX = 0;
   private smoothStudioShiftY = 0;
   private smoothStudioZoom = 0;
   private smoothFeverMix = 0;
+  private smoothAltitude = 0;
+  private lastAppliedAltitude = -1;
+  private bgFlowAccum = 0;
+  private bgScrollAccum = 0;
+  private bgRushOffset = 0;
+  private bgMoteOffset = 0;
+  private bgBaseColorScratch = new THREE.Color();
   private viewWidth = 1280;
   private viewHeight = 800;
   private contextLost = false;
@@ -760,8 +1041,14 @@ export class OrbitaThreeRenderer {
   constructor(canvas: HTMLCanvasElement, initialSkin: GameSkin, initialWorldId: BackgroundWorldId) {
     this.skin = initialSkin;
     this.world = getBackgroundWorldById(initialWorldId);
-    this.currentOrbShape = initialSkin.orbShape;
+    this.currentOrbShape = null;
     this.isSoftwareGl = detectSoftwareWebGL();
+    this.renderProfile = resolveDeviceRenderProfile({
+      isSoftwareGl: this.isSoftwareGl,
+      isMobileTouch: detectMobileTouchDevice(),
+      devicePixelRatio: typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+    });
+    this.currentWebGlDpr = this.renderProfile.initialWebGlDpr;
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
@@ -772,8 +1059,8 @@ export class OrbitaThreeRenderer {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.1;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.setPixelRatio(this.currentWebGlDpr);
+    this.renderer.shadowMap.enabled = this.renderProfile.enableShadows;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     canvas.addEventListener('webglcontextlost', this.handleContextLost, false);
@@ -796,7 +1083,7 @@ export class OrbitaThreeRenderer {
 
     this.keyLight = new THREE.DirectionalLight('#FFF7EA', 1.6);
     this.keyLight.position.set(14, 18, 24);
-    if (!this.isSoftwareGl) {
+    if (this.renderProfile.enableShadows) {
       this.keyLight.castShadow = true;
       this.keyLight.shadow.mapSize.width = 1024;
       this.keyLight.shadow.mapSize.height = 1024;
@@ -817,11 +1104,11 @@ export class OrbitaThreeRenderer {
     this.rimLight.position.set(-14, -8, -14);
     this.scene.add(this.rimLight);
 
-    this.orbLight = new THREE.PointLight('#FF4D4F', 2.4, 15, 2);
+    this.orbLight = new THREE.PointLight('#FF5E3A', 2.4, 15, 2);
     this.scene.add(this.orbLight);
 
-    // Studio Softbox Area Lights on GPU devices for authentic elongated specular reflections
-    if (!this.isSoftwareGl) {
+    // Studio Softbox Area Lights on desktop GPU devices for elongated specular reflections
+    if (this.renderProfile.enableRectAreaLights) {
       RectAreaLightUniformsLib.init();
       this.softboxTop = new THREE.RectAreaLight('#FFFBF2', 2.4, 16, 6);
       this.softboxTop.position.set(0, 14, 14);
@@ -835,7 +1122,10 @@ export class OrbitaThreeRenderer {
     }
 
     this.bumpTex = createProceduralMicroTexture(initialSkin.isDark);
-    this.bumpTex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    this.bumpTex.anisotropy = Math.min(
+      this.renderProfile.maxAnisotropy,
+      this.renderer.capabilities.getMaxAnisotropy()
+    );
     this.glowTex = createRadialGlowTexture();
 
     // Animated GLSL Atmospheric Backdrop Plane
@@ -937,128 +1227,172 @@ export class OrbitaThreeRenderer {
       depthWrite: false,
     });
     this.anchorBodyMat = new THREE.MeshStandardMaterial({
-      color: initialSkin.palette.surface,
-      metalness: 0.35,
-      roughness: 0.45,
+      color: this.world.theme.surface,
+      metalness: 0.42,
+      roughness: 0.34,
       bumpMap: this.bumpTex,
-      bumpScale: 0.01,
+      bumpScale: 0.008,
+    });
+    this.anchorCollarMat = new THREE.MeshStandardMaterial({
+      color: '#C8B89D',
+      metalness: 0.88,
+      roughness: 0.22,
     });
     this.anchorClassicMat = new THREE.MeshStandardMaterial({
-      color: initialSkin.palette.anchorClassic,
-      metalness: 0.45,
-      roughness: 0.25,
-      emissive: new THREE.Color(initialSkin.palette.anchorClassic),
+      color: '#0F766E',
+      metalness: 0.48,
+      roughness: 0.22,
+      flatShading: true,
+      emissive: new THREE.Color('#0F766E'),
       emissiveIntensity: 0.2,
     });
     this.anchorPulseMat = new THREE.MeshStandardMaterial({
-      color: initialSkin.palette.anchorPulse,
-      metalness: 0.55,
-      roughness: 0.22,
-      emissive: new THREE.Color(initialSkin.palette.anchorPulse),
-      emissiveIntensity: 0.26,
+      color: '#D97706',
+      metalness: 0.58,
+      roughness: 0.2,
+      flatShading: true,
+      emissive: new THREE.Color('#D97706'),
+      emissiveIntensity: 0.24,
     });
     this.anchorDrifterMat = new THREE.MeshStandardMaterial({
-      color: initialSkin.palette.anchorDrifter,
-      metalness: 0.5,
-      roughness: 0.26,
-      emissive: new THREE.Color(initialSkin.palette.anchorDrifter),
+      color: '#0284C7',
+      metalness: 0.55,
+      roughness: 0.24,
+      flatShading: true,
+      emissive: new THREE.Color('#0284C7'),
       emissiveIntensity: 0.22,
     });
     this.anchorWarpMat = new THREE.MeshStandardMaterial({
-      color: initialSkin.palette.anchorWarp,
+      color: '#7C3AED',
       metalness: 0.65,
       roughness: 0.16,
-      emissive: new THREE.Color(initialSkin.palette.anchorWarp),
-      emissiveIntensity: 0.4,
+      flatShading: true,
+      emissive: new THREE.Color('#7C3AED'),
+      emissiveIntensity: 0.36,
     });
     this.anchorStartMat = new THREE.MeshStandardMaterial({
-      color: initialSkin.palette.anchorStart,
-      metalness: 0.5,
-      roughness: 0.3,
+      color: '#1C1917',
+      metalness: 0.68,
+      roughness: 0.26,
+      flatShading: true,
     });
     this.shardMat = new THREE.MeshPhysicalMaterial({
-      color: initialSkin.palette.shard,
-      metalness: 0.65,
-      roughness: 0.15,
-      clearcoat: 0.9,
-      emissive: new THREE.Color(initialSkin.palette.shard),
-      emissiveIntensity: 0.35,
-    });
-    this.shieldPickupMat = new THREE.MeshPhysicalMaterial({
-      color: initialSkin.palette.prismGate,
-      metalness: 0.35,
+      color: '#F59E0B',
+      metalness: 0.68,
       roughness: 0.12,
       clearcoat: 1.0,
-      emissive: new THREE.Color(initialSkin.palette.prismGate),
-      emissiveIntensity: 0.45,
+      clearcoatRoughness: 0.06,
+      flatShading: true,
+      emissive: new THREE.Color('#D97706'),
+      emissiveIntensity: 0.28,
+    });
+    this.shardHaloMat = new THREE.MeshStandardMaterial({
+      color: '#FDE68A',
+      metalness: 0.9,
+      roughness: 0.18,
+      emissive: new THREE.Color('#F59E0B'),
+      emissiveIntensity: 0.22,
+    });
+    this.shardGlowMat = new THREE.MeshBasicMaterial({
+      color: '#F59E0B',
+      map: this.glowTex,
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+    });
+    this.shieldPickupMat = new THREE.MeshPhysicalMaterial({
+      color: '#0EA5E9',
+      metalness: 0.78,
+      roughness: 0.16,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.08,
+      emissive: new THREE.Color('#0284C7'),
+      emissiveIntensity: 0.28,
+    });
+    this.shieldInlayMat = new THREE.MeshStandardMaterial({
+      color: '#E0F2FE',
+      metalness: 0.25,
+      roughness: 0.12,
+      flatShading: true,
+      emissive: new THREE.Color('#7DD3FC'),
+      emissiveIntensity: 0.65,
     });
     this.crownMat = new THREE.MeshPhysicalMaterial({
-      color: '#FACC15',
-      metalness: 0.92,
+      color: '#F5C451',
+      metalness: 0.94,
       roughness: 0.14,
-      clearcoat: 0.9,
-      emissive: new THREE.Color('#F59E0B'),
-      emissiveIntensity: 0.38,
+      clearcoat: 0.92,
+      emissive: new THREE.Color('#D97706'),
+      emissiveIntensity: 0.26,
+    });
+    this.crownGemMat = new THREE.MeshPhysicalMaterial({
+      color: '#FFFBEB',
+      metalness: 0.22,
+      roughness: 0.08,
+      clearcoat: 1.0,
+      flatShading: true,
+      emissive: new THREE.Color('#FACC15'),
+      emissiveIntensity: 0.42,
     });
     this.gatePylonMat = new THREE.MeshPhysicalMaterial({
-      color: initialSkin.palette.prismGate,
-      metalness: 0.45,
-      roughness: 0.14,
+      color: '#0284C7',
+      metalness: 0.62,
+      roughness: 0.16,
       clearcoat: 1.0,
-      emissive: new THREE.Color(initialSkin.palette.prismGate),
-      emissiveIntensity: 0.35,
+      flatShading: true,
+      emissive: new THREE.Color('#0EA5E9'),
+      emissiveIntensity: 0.24,
     });
     this.gateBeamMat = new THREE.MeshBasicMaterial({
-      color: initialSkin.palette.prismGate,
+      color: '#0EA5E9',
       transparent: true,
-      opacity: 0.32,
+      opacity: 0.24,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
     this.hazardCoreMat = new THREE.MeshStandardMaterial({
-      color: initialSkin.palette.hazard,
-      metalness: 0.55,
-      roughness: 0.48,
+      color: '#27131A',
+      metalness: 0.72,
+      roughness: 0.28,
+      flatShading: true,
+      emissive: new THREE.Color('#7F1D1D'),
+      emissiveIntensity: 0.28,
     });
     this.hazardSpikeMat = new THREE.MeshStandardMaterial({
       color: '#EF4444',
-      metalness: 0.72,
-      roughness: 0.2,
-      emissive: new THREE.Color('#EF4444'),
-      emissiveIntensity: 0.45,
+      metalness: 0.78,
+      roughness: 0.18,
+      emissive: new THREE.Color('#DC2626'),
+      emissiveIntensity: 0.35,
     });
     this.hazardWarnMat = new THREE.MeshBasicMaterial({
       color: '#EF4444',
       transparent: true,
-      opacity: 0.3,
+      opacity: 0.28,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
     this.bgPropMat = new THREE.MeshStandardMaterial({
-      color: initialSkin.palette.surface,
-      metalness: 0.25,
-      roughness: 0.62,
+      color: '#FFFFFF',
+      metalness: 0.22,
+      roughness: 0.56,
     });
     this.bgMoteMat = new THREE.MeshBasicMaterial({
       color: '#FFFFFF',
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.42,
       depthWrite: false,
     });
 
-    // Build Hero Spark Orb (Composite procedural 3D group + Fresnel rim shell + figure-ground depth halo)
+    // Build Hero Spark Orb (Sculpted minimalist multi-part group + subtle studio rim & aura)
     this.heroGroup = new THREE.Group();
     const orbR = ORB_RADIUS * WORLD_TO_3D;
-    this.heroBodyMesh = new THREE.Mesh(
-      createExtrudedOrbShapeGeometry(initialSkin.orbShape, orbR),
-      this.orbBodyMat
-    );
-    this.heroBodyMesh.castShadow = !this.isSoftwareGl;
-    this.heroGroup.add(this.heroBodyMesh);
+    this.heroBodyGroup = new THREE.Group();
+    this.heroGroup.add(this.heroBodyGroup);
 
     this.heroFresnelMat = createFresnelRimMaterial(initialSkin.palette.orbCore);
     this.heroFresnelMesh = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(orbR * 1.18, 2),
+      new THREE.IcosahedronGeometry(orbR * 1.05, 2),
       this.heroFresnelMat
     );
     this.heroFresnelMesh.renderOrder = 3;
@@ -1068,35 +1402,22 @@ export class OrbitaThreeRenderer {
       color: initialSkin.palette.orbCore,
       map: this.glowTex,
       transparent: true,
-      opacity: 0.32,
+      opacity: 0.14,
       depthWrite: false,
     });
-    this.heroGlowDisc = new THREE.Mesh(new THREE.PlaneGeometry(orbR * 4.8, orbR * 4.8), this.heroGlowMat);
-    this.heroGlowDisc.position.z = -0.36;
+    this.heroGlowDisc = new THREE.Mesh(new THREE.PlaneGeometry(orbR * 3.4, orbR * 3.4), this.heroGlowMat);
+    this.heroGlowDisc.position.z = -0.38;
     this.heroGroup.add(this.heroGlowDisc);
 
+    // Single wafer-thin architectural meridian ring (shown only on classic orbs without a custom aura)
     this.heroGimbalOuter = new THREE.Mesh(
-      new THREE.TorusGeometry(orbR * 1.24, orbR * 0.11, 10, 28),
+      new THREE.TorusGeometry(orbR * 1.32, orbR * 0.032, 10, 40),
       this.orbTrimMat
     );
     this.heroGroup.add(this.heroGimbalOuter);
 
-    this.heroGimbalInner = new THREE.Mesh(
-      new THREE.TorusGeometry(orbR * 1.08, orbR * 0.065, 8, 24),
-      this.sweetMat
-    );
-    this.heroGimbalInner.rotation.x = Math.PI / 2.6;
-    this.heroGroup.add(this.heroGimbalInner);
-
-    this.heroCoreLightMesh = new THREE.Mesh(
-      new THREE.OctahedronGeometry(orbR * 0.34, 0),
-      this.orbCoreMat
-    );
-    this.heroCoreLightMesh.position.z = orbR * 0.65;
-    this.heroGroup.add(this.heroCoreLightMesh);
-
     this.heroShieldDome = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(orbR * 1.62, 1),
+      new THREE.IcosahedronGeometry(orbR * 1.56, 2),
       this.shieldDomeMat
     );
     this.heroShieldDome.visible = false;
@@ -1104,11 +1425,11 @@ export class OrbitaThreeRenderer {
 
     this.heroFeverGroup = new THREE.Group();
     const feverRing1 = new THREE.Mesh(
-      new THREE.TorusGeometry(orbR * 1.72, orbR * 0.08, 8, 32),
+      new THREE.TorusGeometry(orbR * 1.66, orbR * 0.042, 8, 40),
       this.feverHaloMat
     );
     const feverRing2 = new THREE.Mesh(
-      new THREE.TorusGeometry(orbR * 1.98, orbR * 0.05, 8, 32),
+      new THREE.TorusGeometry(orbR * 1.88, orbR * 0.024, 8, 40),
       this.feverHaloMat
     );
     feverRing2.rotation.y = Math.PI / 3;
@@ -1116,25 +1437,25 @@ export class OrbitaThreeRenderer {
     this.heroFeverGroup.visible = false;
     this.heroGroup.add(this.heroFeverGroup);
 
-    // Pre-allocated Prestige 3D Aura Geometry (switched by skin.auraStyle with zero GC)
+    // Pre-allocated Prestige 3D Aura Geometry — refined fine-jewelry / horology proportions
     this.heroAuraGroup = new THREE.Group();
 
     // 1. Orbiting Micro-Satellites (Couture / Artisan)
     this.auraSatellitesGroup = new THREE.Group();
     const satOrbitRing = new THREE.Mesh(
-      new THREE.TorusGeometry(orbR * 1.68, orbR * 0.028, 6, 36),
+      new THREE.TorusGeometry(orbR * 1.62, orbR * 0.022, 8, 44),
       this.orbTrimMat
     );
     satOrbitRing.rotation.x = Math.PI / 3;
     this.auraSatellitesGroup.add(satOrbitRing);
-    const satMoonGeo = new THREE.OctahedronGeometry(orbR * 0.21, 0);
+    const satMoonGeo = new THREE.OctahedronGeometry(orbR * 0.13, 0);
     for (let i = 0; i < 3; i++) {
       const a = (i * Math.PI * 2) / 3;
-      const moon = new THREE.Mesh(satMoonGeo, this.sweetMat);
+      const moon = new THREE.Mesh(satMoonGeo, this.orbTrimMat);
       moon.position.set(
-        Math.cos(a) * orbR * 1.68,
-        Math.sin(a) * orbR * 1.68 * Math.cos(Math.PI / 3),
-        Math.sin(a) * orbR * 1.68 * Math.sin(Math.PI / 3)
+        Math.cos(a) * orbR * 1.62,
+        Math.sin(a) * orbR * 1.62 * Math.cos(Math.PI / 3),
+        Math.sin(a) * orbR * 1.62 * Math.sin(Math.PI / 3)
       );
       this.auraSatellitesGroup.add(moon);
     }
@@ -1143,16 +1464,21 @@ export class OrbitaThreeRenderer {
 
     // 2. Sovereign Crown Ring (Mythic Celestial / Royal)
     this.auraCrownRingGroup = new THREE.Group();
-    const crownBand = new THREE.Mesh(
-      new THREE.TorusGeometry(orbR * 1.56, orbR * 0.062, 10, 36),
+    const crownBandOuter = new THREE.Mesh(
+      new THREE.TorusGeometry(orbR * 1.56, orbR * 0.032, 10, 44),
       this.crownMat
     );
-    crownBand.rotation.x = Math.PI / 2.6;
-    this.auraCrownRingGroup.add(crownBand);
-    const jewelGeo = new THREE.OctahedronGeometry(orbR * 0.16, 0);
-    for (let i = 0; i < 6; i++) {
-      const a = (i * Math.PI * 2) / 6;
-      const jewel = new THREE.Mesh(jewelGeo, this.sweetMat);
+    crownBandOuter.rotation.x = Math.PI / 2.6;
+    const crownBandInner = new THREE.Mesh(
+      new THREE.TorusGeometry(orbR * 1.38, orbR * 0.018, 8, 40),
+      this.crownMat
+    );
+    crownBandInner.rotation.x = -Math.PI / 3.2;
+    this.auraCrownRingGroup.add(crownBandOuter, crownBandInner);
+    const jewelGeo = new THREE.OctahedronGeometry(orbR * 0.11, 0);
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI * 2) / 4;
+      const jewel = new THREE.Mesh(jewelGeo, this.crownGemMat);
       jewel.position.set(
         Math.cos(a) * orbR * 1.56,
         Math.sin(a) * orbR * 1.56 * Math.cos(Math.PI / 2.6),
@@ -1163,64 +1489,67 @@ export class OrbitaThreeRenderer {
     this.auraCrownRingGroup.visible = false;
     this.heroAuraGroup.add(this.auraCrownRingGroup);
 
-    // 3. Faceted Prism Halo (Artisan Aurora / Vapor / Crystal)
+    // 3. Faceted Prism Halo (Artisan Aurora / Vapor / Neural)
     this.auraPrismHaloGroup = new THREE.Group();
     const prismOuter = new THREE.Mesh(
-      new THREE.TorusGeometry(orbR * 1.62, orbR * 0.044, 6, 6),
-      this.gatePylonMat
-    );
-    const prismInner = new THREE.Mesh(
-      new THREE.TorusGeometry(orbR * 1.38, orbR * 0.032, 6, 8),
+      new THREE.TorusGeometry(orbR * 1.58, orbR * 0.026, 6, 6),
       this.orbTrimMat
     );
+    const prismInner = new THREE.Mesh(
+      new THREE.TorusGeometry(orbR * 1.38, orbR * 0.018, 6, 6),
+      this.crownGemMat
+    );
     prismInner.rotation.x = Math.PI / 2.8;
+    prismInner.rotation.z = Math.PI / 6;
     this.auraPrismHaloGroup.add(prismOuter, prismInner);
     this.auraPrismHaloGroup.visible = false;
     this.heroAuraGroup.add(this.auraPrismHaloGroup);
 
-    // 4. Solar Corona Fins (Mythic Solar Gold / Hypernova)
+    // 4. Solar Corona Astrolabe Rays (Mythic Solar Gold / Sunlit)
     this.auraSolarCoronaGroup = new THREE.Group();
     const coronaCoreRing = new THREE.Mesh(
-      new THREE.TorusGeometry(orbR * 1.44, orbR * 0.052, 8, 32),
+      new THREE.TorusGeometry(orbR * 1.48, orbR * 0.026, 8, 40),
       this.crownMat
     );
     this.auraSolarCoronaGroup.add(coronaCoreRing);
-    const finGeo = new THREE.ConeGeometry(orbR * 0.15, orbR * 0.56, 4);
+    const finGeo = new THREE.ConeGeometry(orbR * 0.062, orbR * 0.36, 4);
     for (let i = 0; i < 8; i++) {
       const a = (i * Math.PI * 2) / 8;
-      const fin = new THREE.Mesh(finGeo, i % 2 === 0 ? this.sweetMat : this.crownMat);
-      fin.position.set(Math.cos(a) * orbR * 1.72, Math.sin(a) * orbR * 1.72, 0);
+      const fin = new THREE.Mesh(finGeo, i % 2 === 0 ? this.crownMat : this.orbTrimMat);
+      const rOff = orbR * (i % 2 === 0 ? 1.68 : 1.62);
+      fin.position.set(Math.cos(a) * rOff, Math.sin(a) * rOff, 0);
       fin.rotation.z = a - Math.PI / 2;
+      if (i % 2 === 1) fin.scale.setScalar(0.76);
       this.auraSolarCoronaGroup.add(fin);
     }
     this.auraSolarCoronaGroup.visible = false;
     this.heroAuraGroup.add(this.auraSolarCoronaGroup);
 
-    // 5. Floating Soap Bubbles (Viral Rubber Ducky)
+    // 5. Pearlescent Floating Bubbles (Ducky / Boba)
     this.auraBubblesGroup = new THREE.Group();
-    const bubbleGeo = new THREE.SphereGeometry(orbR * 0.24, 12, 10);
-    for (let i = 0; i < 6; i++) {
-      const a = (i * Math.PI * 2) / 6;
-      const r = orbR * (1.52 + (i % 2) * 0.34);
-      const b = new THREE.Mesh(bubbleGeo, i % 2 === 0 ? this.shieldDomeMat : this.gatePylonMat);
-      b.position.set(Math.cos(a) * r, Math.sin(a) * r, (i % 3 - 1) * 0.35);
-      b.scale.setScalar(0.75 + (i % 3) * 0.28);
+    const bubbleGeo = new THREE.SphereGeometry(orbR * 0.16, 14, 12);
+    for (let i = 0; i < 5; i++) {
+      const a = (i * Math.PI * 2) / 5;
+      const r = orbR * (1.48 + (i % 2) * 0.24);
+      const b = new THREE.Mesh(bubbleGeo, i % 2 === 0 ? this.shieldDomeMat : this.shieldInlayMat);
+      b.position.set(Math.cos(a) * r, Math.sin(a) * r, (i % 3 - 1) * 0.22);
+      b.scale.setScalar(0.72 + (i % 3) * 0.2);
       this.auraBubblesGroup.add(b);
     }
     this.auraBubblesGroup.visible = false;
     this.heroAuraGroup.add(this.auraBubblesGroup);
 
-    // 6. Orbiting Rainbow Sprinkles (Viral Glazed Donut)
+    // 6. Refined Confetti Rods (Glazed Donut)
     this.auraSprinklesGroup = new THREE.Group();
-    const sprinkleGeo = new THREE.CylinderGeometry(orbR * 0.085, orbR * 0.085, orbR * 0.38, 6);
-    const sprinkleMats = [this.sweetMat, this.gatePylonMat, this.shardMat, this.anchorWarpMat];
-    for (let i = 0; i < 8; i++) {
-      const a = (i * Math.PI * 2) / 8;
+    const sprinkleGeo = new THREE.CylinderGeometry(orbR * 0.044, orbR * 0.044, orbR * 0.22, 8);
+    const sprinkleMats = [this.sweetMat, this.gatePylonMat, this.crownMat, this.anchorWarpMat];
+    for (let i = 0; i < 6; i++) {
+      const a = (i * Math.PI * 2) / 6;
       const sp = new THREE.Mesh(sprinkleGeo, sprinkleMats[i % sprinkleMats.length]);
       sp.position.set(
-        Math.cos(a) * orbR * 1.58,
-        Math.sin(a) * orbR * 1.58,
-        Math.sin(a * 2) * 0.28
+        Math.cos(a) * orbR * 1.54,
+        Math.sin(a) * orbR * 1.54,
+        Math.sin(a * 2) * 0.18
       );
       sp.rotation.set(i * 0.7, i * 0.5, a + 0.5);
       this.auraSprinklesGroup.add(sp);
@@ -1228,31 +1557,36 @@ export class OrbitaThreeRenderer {
     this.auraSprinklesGroup.visible = false;
     this.heroAuraGroup.add(this.auraSprinklesGroup);
 
-    // 7. Diamond-Hands Orbiting Gems (Viral Stonks Rocket)
+    // 7. Diamond-Hands Cut Facets (Stonks Rocket)
     this.auraDiamondHandsGroup = new THREE.Group();
-    const diamondGeo = new THREE.OctahedronGeometry(orbR * 0.28, 0);
-    diamondGeo.scale(0.85, 1.35, 0.85);
+    const dhRing = new THREE.Mesh(
+      new THREE.TorusGeometry(orbR * 1.62, orbR * 0.018, 8, 36),
+      this.orbTrimMat
+    );
+    this.auraDiamondHandsGroup.add(dhRing);
+    const diamondGeo = new THREE.OctahedronGeometry(orbR * 0.17, 0);
+    diamondGeo.scale(0.82, 1.32, 0.82);
     for (let i = 0; i < 4; i++) {
       const a = (i * Math.PI * 2) / 4;
-      const gem = new THREE.Mesh(diamondGeo, this.gatePylonMat);
-      gem.position.set(Math.cos(a) * orbR * 1.72, Math.sin(a) * orbR * 1.72, 0.12);
+      const gem = new THREE.Mesh(diamondGeo, this.shieldInlayMat);
+      gem.position.set(Math.cos(a) * orbR * 1.62, Math.sin(a) * orbR * 1.62, 0.08);
       this.auraDiamondHandsGroup.add(gem);
     }
     this.auraDiamondHandsGroup.visible = false;
     this.heroAuraGroup.add(this.auraDiamondHandsGroup);
 
-    // 8. Emergency Alert '!' Ping Marker (Viral Totally Not Sus)
+    // 8. Minimalist Alert Ping Beacon (Sus Visor)
     this.auraAlertPingGroup = new THREE.Group();
     const bangStem = new THREE.Mesh(
-      new THREE.CylinderGeometry(orbR * 0.13, orbR * 0.09, orbR * 0.74, 8),
+      new THREE.CylinderGeometry(orbR * 0.075, orbR * 0.055, orbR * 0.44, 8),
       this.sweetMat
     );
-    bangStem.position.set(0, orbR * 2.15, 0.25);
-    const bangDot = new THREE.Mesh(new THREE.SphereGeometry(orbR * 0.14, 10, 8), this.sweetMat);
-    bangDot.position.set(0, orbR * 1.58, 0.25);
+    bangStem.position.set(0, orbR * 1.95, 0.18);
+    const bangDot = new THREE.Mesh(new THREE.OctahedronGeometry(orbR * 0.085, 0), this.sweetMat);
+    bangDot.position.set(0, orbR * 1.56, 0.18);
     const pingRing = new THREE.Mesh(
-      new THREE.TorusGeometry(orbR * 1.55, orbR * 0.04, 8, 28),
-      this.sweetMat
+      new THREE.TorusGeometry(orbR * 1.5, orbR * 0.024, 8, 36),
+      this.orbTrimMat
     );
     this.auraAlertPingGroup.add(bangStem, bangDot, pingRing);
     this.auraAlertPingGroup.visible = false;
@@ -1261,58 +1595,108 @@ export class OrbitaThreeRenderer {
     this.heroGroup.add(this.heroAuraGroup);
     this.scene.add(this.heroGroup);
 
-    // Build Sculpted 3D Title Astrolabe Showcase Stage (frames hero centerpiece on Title)
+    // Bespoke 3D Particle Aura System for High-Tier Collectible Orbs (Couture / Artisan / Mythic / Viral)
+    this.orbAuraConfig = resolveOrbParticleAuraConfig(initialSkin);
+    const auraShardGeo = new THREE.OctahedronGeometry(0.068, 0);
+    this.heroAuraShardMat = new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      metalness: 0.72,
+      roughness: 0.16,
+      flatShading: true,
+      emissive: new THREE.Color(initialSkin.palette.orbCore),
+      emissiveIntensity: 0.42,
+    });
+    this.heroAuraShardMesh = new THREE.InstancedMesh(
+      auraShardGeo,
+      this.heroAuraShardMat,
+      MAX_ORB_AURA_SHARDS
+    );
+    this.heroAuraShardMesh.frustumCulled = false;
+    this.heroAuraShardMesh.renderOrder = 4;
+    this.heroAuraShardMesh.visible = this.orbAuraConfig.enabled;
+    this.scene.add(this.heroAuraShardMesh);
+
+    this.heroAuraGlintPos = new Float32Array(MAX_ORB_AURA_GLINTS * 3);
+    this.heroAuraGlintCol = new Float32Array(MAX_ORB_AURA_GLINTS * 3);
+    this.heroAuraGlintSize = new Float32Array(MAX_ORB_AURA_GLINTS);
+    this.heroAuraGlintOpacity = new Float32Array(MAX_ORB_AURA_GLINTS);
+
+    this.heroAuraGlintGeo = new THREE.BufferGeometry();
+    this.heroAuraGlintGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(this.heroAuraGlintPos, 3)
+    );
+    this.heroAuraGlintGeo.setAttribute(
+      'aColor',
+      new THREE.BufferAttribute(this.heroAuraGlintCol, 3)
+    );
+    this.heroAuraGlintGeo.setAttribute(
+      'aSize',
+      new THREE.BufferAttribute(this.heroAuraGlintSize, 1)
+    );
+    this.heroAuraGlintGeo.setAttribute(
+      'aOpacity',
+      new THREE.BufferAttribute(this.heroAuraGlintOpacity, 1)
+    );
+    this.heroAuraGlintMat = createAuraGlintShaderMaterial(this.renderer.getPixelRatio());
+    this.heroAuraGlintPoints = new THREE.Points(this.heroAuraGlintGeo, this.heroAuraGlintMat);
+    this.heroAuraGlintPoints.frustumCulled = false;
+    this.heroAuraGlintPoints.renderOrder = 5;
+    this.heroAuraGlintPoints.visible = this.orbAuraConfig.enabled;
+    this.scene.add(this.heroAuraGlintPoints);
+
+    // Build Sculpted 3D Title Astrolabe Showcase Stage (hairline architectural horology)
     this.titleStageGroup = new THREE.Group();
     this.titleStageGroup.position.set(0, 0, -2.5);
     this.titleStageMat = new THREE.MeshStandardMaterial({
-      color: initialSkin.palette.ink,
-      metalness: 0.82,
-      roughness: 0.24,
+      color: this.world.theme.ink,
+      metalness: 0.86,
+      roughness: 0.22,
       transparent: true,
-      opacity: 0.26,
+      opacity: 0.2,
     });
     this.titleStageAccentMat = new THREE.MeshStandardMaterial({
-      color: initialSkin.palette.sweetSpot,
-      emissive: new THREE.Color(initialSkin.palette.sweetSpot),
-      emissiveIntensity: 0.35,
-      metalness: 0.72,
-      roughness: 0.2,
+      color: this.world.accentColor,
+      emissive: new THREE.Color(this.world.accentColor),
+      emissiveIntensity: 0.24,
+      metalness: 0.78,
+      roughness: 0.18,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.48,
     });
     this.titleRingOuter = new THREE.Mesh(
-      new THREE.TorusGeometry(7.1, 0.055, 10, 72),
+      new THREE.TorusGeometry(7.25, 0.03, 10, 84),
       this.titleStageMat
     );
     this.titleRingInner = new THREE.Mesh(
-      new THREE.TorusGeometry(5.55, 0.04, 10, 64),
+      new THREE.TorusGeometry(5.65, 0.022, 10, 72),
       this.titleStageAccentMat
     );
     this.titleRingInner.rotation.x = 0.42;
     this.titleRingHalo = new THREE.Mesh(
-      new THREE.TorusGeometry(8.9, 0.025, 8, 72),
+      new THREE.TorusGeometry(9.05, 0.016, 8, 84),
       this.titleStageMat
     );
     this.titleRingHalo.rotation.y = 0.25;
 
-    const tickGeo = new THREE.BoxGeometry(0.14, 0.72, 0.14);
+    const tickGeo = new THREE.BoxGeometry(0.055, 0.46, 0.04);
     for (let i = 0; i < 4; i++) {
       const a = (i * Math.PI) / 2;
       const tick = new THREE.Mesh(tickGeo, this.titleStageAccentMat);
-      tick.position.set(Math.cos(a) * 7.1, Math.sin(a) * 7.1, 0);
+      tick.position.set(Math.cos(a) * 7.25, Math.sin(a) * 7.25, 0);
       tick.rotation.z = a + Math.PI / 2;
       this.titleRingOuter.add(tick);
     }
 
     this.titleStageGlowMat = new THREE.MeshBasicMaterial({
-      color: initialSkin.palette.sweetSpot,
+      color: this.world.accentColor,
       map: this.glowTex,
       transparent: true,
-      opacity: 0.22,
+      opacity: 0.14,
       depthWrite: false,
     });
     this.titleStageGlowDisc = new THREE.Mesh(
-      new THREE.PlaneGeometry(17.5, 17.5),
+      new THREE.PlaneGeometry(16.5, 16.5),
       this.titleStageGlowMat
     );
     this.titleStageGlowDisc.position.z = -1.6;
@@ -1459,7 +1843,8 @@ export class OrbitaThreeRenderer {
     this.initBackgroundMotes();
 
     this.rebuildBackgroundWorld();
-    this.applySkinPalette(initialSkin);
+    this.applyWorldTheme();
+    this.applyOrbAppearance(initialSkin);
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
@@ -1473,34 +1858,66 @@ export class OrbitaThreeRenderer {
 
   private handleContextRestored = (): void => {
     this.contextLost = false;
-    this.applySkinPalette(this.skin);
+    this.applyWorldTheme();
+    this.applyOrbAppearance(this.skin);
   };
 
   private initAnchorPool(): void {
-    const casingGeo = new THREE.CylinderGeometry(0.92, 1.02, 0.42, 24);
+    // Stepped beveled medallion casing (architectural watch-bezel silhouette)
+    const casingPts = [
+      new THREE.Vector2(0.0, -0.22),
+      new THREE.Vector2(0.96, -0.22),
+      new THREE.Vector2(1.04, -0.08),
+      new THREE.Vector2(1.04, 0.08),
+      new THREE.Vector2(0.88, 0.2),
+      new THREE.Vector2(0.68, 0.2),
+      new THREE.Vector2(0.6, 0.08),
+      new THREE.Vector2(0.0, 0.08),
+    ];
+    const casingGeo = new THREE.LatheGeometry(casingPts, 28);
     casingGeo.rotateX(Math.PI / 2);
-    const coreGeo = new THREE.OctahedronGeometry(0.56, 1);
-    const collarGeo = new THREE.TorusGeometry(1.06, 0.08, 10, 32);
-    const trackGeo = new THREE.TorusGeometry(1, 0.025, 8, 56);
-    const fuseGeo = new THREE.RingGeometry(1.16, 1.32, 32);
-    const railGeo = new THREE.BoxGeometry(1, 0.06, 0.06);
-    const wingGeo = new THREE.BoxGeometry(2.35, 0.24, 0.2);
+
+    const coreGeo = new THREE.OctahedronGeometry(0.48, 0);
+    const collarGeo = new THREE.TorusGeometry(1.06, 0.036, 10, 40);
+    const trackGeo = new THREE.TorusGeometry(1, 0.018, 8, 64);
+    const fuseGeo = new THREE.RingGeometry(1.16, 1.25, 36);
+    const railGeo = new THREE.BoxGeometry(1, 0.035, 0.035);
+
+    // Swept aerodynamic twin-fin chevron for drifter anchors
+    const wingShape = new THREE.Shape();
+    wingShape.moveTo(-1.42, 0.02);
+    wingShape.lineTo(-0.88, 0.2);
+    wingShape.lineTo(0.88, 0.2);
+    wingShape.lineTo(1.42, 0.02);
+    wingShape.lineTo(1.18, -0.14);
+    wingShape.lineTo(0.72, -0.06);
+    wingShape.lineTo(-0.72, -0.06);
+    wingShape.lineTo(-1.18, -0.14);
+    wingShape.closePath();
+    const wingGeo = new THREE.ExtrudeGeometry(wingShape, {
+      depth: 0.12,
+      bevelEnabled: true,
+      bevelThickness: 0.03,
+      bevelSize: 0.03,
+      bevelSegments: 2,
+    });
+    wingGeo.center();
 
     for (let i = 0; i < ANCHOR_POOL_SIZE; i++) {
       const group = new THREE.Group();
       group.visible = false;
 
       const casing = new THREE.Mesh(casingGeo, this.anchorBodyMat);
-      casing.position.z = -0.18;
-      casing.receiveShadow = !this.isSoftwareGl;
+      casing.position.z = -0.14;
+      casing.receiveShadow = this.renderProfile.enableShadows;
       group.add(casing);
 
       const core = new THREE.Mesh(coreGeo, this.anchorClassicMat);
-      core.position.z = 0.2;
-      core.castShadow = !this.isSoftwareGl;
+      core.position.z = 0.22;
+      core.castShadow = this.renderProfile.enableShadows;
       group.add(core);
 
-      const collar = new THREE.Mesh(collarGeo, this.orbTrimMat);
+      const collar = new THREE.Mesh(collarGeo, this.anchorCollarMat);
       collar.position.z = 0.08;
       group.add(collar);
 
@@ -1509,7 +1926,7 @@ export class OrbitaThreeRenderer {
       group.add(orbitTrack);
 
       const sweetArc = new THREE.Mesh(
-        new THREE.TorusGeometry(1, 0.095, 10, 24, 1.1),
+        this.getCachedSweetArcGeo(1.1),
         this.sweetMat
       );
       sweetArc.position.z = 0.12;
@@ -1526,7 +1943,7 @@ export class OrbitaThreeRenderer {
       group.add(driftRail);
 
       const wings = new THREE.Mesh(wingGeo, this.anchorDrifterMat);
-      wings.position.z = -0.2;
+      wings.position.z = -0.22;
       wings.visible = false;
       group.add(wings);
 
@@ -1547,33 +1964,119 @@ export class OrbitaThreeRenderer {
   }
 
   private initShardPool(): void {
-    const crystalGeo = new THREE.OctahedronGeometry(0.55, 0);
-    crystalGeo.scale(0.82, 1.25, 0.82);
-    const bandGeo = new THREE.TorusGeometry(0.58, 0.055, 8, 22);
-    const crownGeo = new THREE.TorusKnotGeometry(0.42, 0.11, 32, 6, 2, 3);
+    // 1. Stardust Shard — Faceted 6-sided marquise gem + hairline brushed-gold halo + soft studio glow
+    const gemPts = [
+      new THREE.Vector2(0.0, -0.66),
+      new THREE.Vector2(0.32, -0.18),
+      new THREE.Vector2(0.42, 0.04),
+      new THREE.Vector2(0.3, 0.28),
+      new THREE.Vector2(0.0, 0.66),
+    ];
+    const shardGemGeo = new THREE.LatheGeometry(gemPts, 6);
+    const shardHaloGeo = new THREE.TorusGeometry(0.62, 0.022, 8, 32);
+    const shardGlowGeo = new THREE.PlaneGeometry(1.9, 1.9);
+
+    // 2. Aegis Shield Pickup — Chamfered architectural heraldic shield crest + inlaid crystal + meridian ring
+    const shieldShape = new THREE.Shape();
+    shieldShape.moveTo(0, 0.68);
+    shieldShape.lineTo(0.5, 0.48);
+    shieldShape.quadraticCurveTo(0.54, -0.1, 0, -0.68);
+    shieldShape.quadraticCurveTo(-0.54, -0.1, -0.5, 0.48);
+    shieldShape.closePath();
+    const shieldCrestGeo = new THREE.ExtrudeGeometry(shieldShape, {
+      depth: 0.14,
+      bevelEnabled: true,
+      bevelThickness: 0.05,
+      bevelSize: 0.045,
+      bevelSegments: 2,
+    });
+    shieldCrestGeo.center();
+    const shieldInlayGeo = new THREE.OctahedronGeometry(0.22, 0);
+    shieldInlayGeo.scale(0.85, 1.28, 0.48);
+    const shieldRingGeo = new THREE.TorusGeometry(0.82, 0.024, 8, 36);
+
+    // 3. Sovereign Crown Relic — Faceted diamond core + sculpted 4-point beveled diadem + hairline halo
+    const crownCoreGeo = new THREE.OctahedronGeometry(0.36, 0);
+    crownCoreGeo.scale(0.88, 1.24, 0.88);
+    const crownCircletGeo = new THREE.TorusGeometry(0.56, 0.048, 8, 32);
+    crownCircletGeo.rotateX(Math.PI / 2);
+    const crownFinialGeo = new THREE.ConeGeometry(0.11, 0.34, 4);
+    const crownHaloGeo = new THREE.TorusGeometry(0.88, 0.024, 8, 36);
 
     for (let i = 0; i < SHARD_POOL_SIZE; i++) {
       const group = new THREE.Group();
       group.visible = false;
 
-      const crystal = new THREE.Mesh(crystalGeo, this.shardMat);
-      const band = new THREE.Mesh(bandGeo, this.orbTrimMat);
-      band.rotation.x = Math.PI / 2.2;
-      const crownPoints = new THREE.Mesh(crownGeo, this.crownMat);
-      crownPoints.visible = false;
+      // Stardust shard assembly
+      const shardGroup = new THREE.Group();
+      const shardGlow = new THREE.Mesh(shardGlowGeo, this.shardGlowMat);
+      shardGlow.position.z = -0.25;
+      const shardGem = new THREE.Mesh(shardGemGeo, this.shardMat);
+      const shardHalo = new THREE.Mesh(shardHaloGeo, this.shardHaloMat);
+      shardHalo.rotation.x = Math.PI / 2.4;
+      shardGroup.add(shardGlow, shardGem, shardHalo);
 
-      group.add(crystal, band, crownPoints);
+      // Shield crest assembly
+      const shieldGroup = new THREE.Group();
+      const shieldCrest = new THREE.Mesh(shieldCrestGeo, this.shieldPickupMat);
+      const shieldInlay = new THREE.Mesh(shieldInlayGeo, this.shieldInlayMat);
+      shieldInlay.position.z = 0.12;
+      shieldCrest.add(shieldInlay);
+      const shieldRing = new THREE.Mesh(shieldRingGeo, this.shieldInlayMat);
+      shieldRing.rotation.x = Math.PI / 2.8;
+      shieldGroup.add(shieldCrest, shieldRing);
+      shieldGroup.visible = false;
+
+      // Sovereign crown relic assembly
+      const crownGroup = new THREE.Group();
+      const crownDiadem = new THREE.Group();
+      const crownCore = new THREE.Mesh(crownCoreGeo, this.crownGemMat);
+      const crownCirclet = new THREE.Mesh(crownCircletGeo, this.crownMat);
+      crownCirclet.position.y = -0.06;
+      crownDiadem.add(crownCore, crownCirclet);
+      for (let f = 0; f < 4; f++) {
+        const a = (f * Math.PI) / 2;
+        const finial = new THREE.Mesh(crownFinialGeo, this.crownMat);
+        finial.position.set(Math.cos(a) * 0.54, 0.16, Math.sin(a) * 0.54);
+        crownDiadem.add(finial);
+      }
+      const crownHalo = new THREE.Mesh(crownHaloGeo, this.crownMat);
+      crownHalo.rotation.x = Math.PI / 2.5;
+      crownGroup.add(crownDiadem, crownHalo);
+      crownGroup.visible = false;
+
+      group.add(shardGroup, shieldGroup, crownGroup);
       this.scene.add(group);
-      this.shardSlots.push({ group, crystal, band, crownPoints });
+      this.shardSlots.push({
+        group,
+        shardGroup,
+        shardGem,
+        shardHalo,
+        shardGlow,
+        shieldGroup,
+        shieldCrest,
+        shieldRing,
+        crownGroup,
+        crownDiadem,
+        crownHalo,
+      });
     }
   }
 
   private initGatePool(): void {
-    const pylonBodyGeo = new THREE.OctahedronGeometry(0.56, 0);
-    pylonBodyGeo.scale(0.75, 1.45, 0.75);
-    const pylonRingGeo = new THREE.TorusGeometry(0.68, 0.06, 8, 20);
-    const beamGeo = new THREE.PlaneGeometry(1, 0.24);
-    const chevGeo = new THREE.ConeGeometry(0.32, 0.64, 4);
+    // Sleek faceted needle obelisk pylons + hairline gimbal bezel
+    const pylonPts = [
+      new THREE.Vector2(0.0, -0.86),
+      new THREE.Vector2(0.28, -0.24),
+      new THREE.Vector2(0.34, 0.0),
+      new THREE.Vector2(0.28, 0.24),
+      new THREE.Vector2(0.0, 0.86),
+    ];
+    const pylonBodyGeo = new THREE.LatheGeometry(pylonPts, 6);
+    const pylonRingGeo = new THREE.TorusGeometry(0.56, 0.028, 8, 28);
+    const beamGeo = new THREE.PlaneGeometry(1, 0.14);
+    const chevGeo = new THREE.OctahedronGeometry(0.24, 0);
+    chevGeo.scale(0.75, 1.35, 0.75);
 
     for (let i = 0; i < GATE_POOL_SIZE; i++) {
       const group = new THREE.Group();
@@ -1582,7 +2085,7 @@ export class OrbitaThreeRenderer {
       const makePylon = () => {
         const g = new THREE.Group();
         const body = new THREE.Mesh(pylonBodyGeo, this.gatePylonMat);
-        const ring = new THREE.Mesh(pylonRingGeo, this.orbTrimMat);
+        const ring = new THREE.Mesh(pylonRingGeo, this.anchorCollarMat);
         ring.rotation.x = Math.PI / 2;
         g.add(body, ring);
         return g;
@@ -1592,7 +2095,7 @@ export class OrbitaThreeRenderer {
       const rightPylon = makePylon();
       const beam = new THREE.Mesh(beamGeo, this.gateBeamMat);
       const chevron = new THREE.Mesh(chevGeo, this.gatePylonMat);
-      chevron.position.y = 0.2;
+      chevron.position.y = 0.22;
 
       group.add(leftPylon, rightPylon, beam, chevron);
       this.scene.add(group);
@@ -1601,9 +2104,10 @@ export class OrbitaThreeRenderer {
   }
 
   private initHazardPool(): void {
-    const coreGeo = new THREE.IcosahedronGeometry(0.7, 1);
-    const spikeGeo = new THREE.ConeGeometry(0.18, 0.62, 6);
-    const warnGeo = new THREE.RingGeometry(0.92, 1.08, 28);
+    const coreGeo = new THREE.IcosahedronGeometry(0.62, 0);
+    const collarGeo = new THREE.TorusGeometry(0.74, 0.032, 8, 28);
+    const spikeGeo = new THREE.ConeGeometry(0.11, 0.54, 4);
+    const warnGeo = new THREE.RingGeometry(0.95, 1.03, 36);
 
     for (let i = 0; i < HAZARD_POOL_SIZE; i++) {
       const group = new THREE.Group();
@@ -1611,6 +2115,9 @@ export class OrbitaThreeRenderer {
 
       const core = new THREE.Mesh(coreGeo, this.hazardCoreMat);
       group.add(core);
+
+      const collar = new THREE.Mesh(collarGeo, this.hazardSpikeMat);
+      group.add(collar);
 
       const spikesGroup = new THREE.Group();
       const dirs = [
@@ -1623,7 +2130,7 @@ export class OrbitaThreeRenderer {
       ];
       for (const [dx, dy, dz] of dirs) {
         const s = new THREE.Mesh(spikeGeo, this.hazardSpikeMat);
-        s.position.set(dx * 0.78, dy * 0.78, dz * 0.78);
+        s.position.set(dx * 0.72, dy * 0.72, dz * 0.72);
         _v1.set(dx, dy, dz).normalize();
         s.quaternion.setFromUnitVectors(_up, _v1);
         spikesGroup.add(s);
@@ -1634,7 +2141,7 @@ export class OrbitaThreeRenderer {
       group.add(warningRing);
 
       this.scene.add(group);
-      this.hazardSlots.push({ group, core, spikesGroup, warningRing });
+      this.hazardSlots.push({ group, core, collar, spikesGroup, warningRing });
     }
   }
 
@@ -1749,8 +2256,8 @@ export class OrbitaThreeRenderer {
         break;
       case 'arches':
       default:
-        geo1 = new THREE.TorusGeometry(3.4, 0.14, 10, 36);
-        geo2 = new THREE.CylinderGeometry(0.7, 0.7, 5.6, 12);
+        geo1 = new THREE.TorusGeometry(2.65, 0.085, 10, 40);
+        geo2 = new THREE.CylinderGeometry(0.46, 0.46, 4.6, 14);
         break;
     }
 
@@ -1758,7 +2265,7 @@ export class OrbitaThreeRenderer {
     this.bgPrimaryInstances.frustumCulled = false;
     this.bgGroup.add(this.bgPrimaryInstances);
 
-    this.bgSecondaryInstances = new THREE.InstancedMesh(geo2, this.bgPropMat, BG_PROP_COUNT / 2);
+    this.bgSecondaryInstances = new THREE.InstancedMesh(geo2, this.bgPropMat, BG_SECONDARY_COUNT);
     this.bgSecondaryInstances.frustumCulled = false;
     this.bgGroup.add(this.bgSecondaryInstances);
 
@@ -1767,38 +2274,39 @@ export class OrbitaThreeRenderer {
 
     for (let i = 0; i < BG_PROP_COUNT; i++) {
       const side = i % 2 === 0 ? -1 : 1;
-      const band = 13.5 + (((i * 41) % 100) / 100) * 18;
-      const baseScale = 0.65 + (((i * 23) % 100) / 100) * 1.15;
+      // Generous wide gallery framing keeps the central flight corridor calm & uncluttered
+      const band = 17.5 + (((i * 41) % 100) / 100) * 16.5;
+      const baseScale = 0.56 + (((i * 23) % 100) / 100) * 0.72;
       this.bgPrimaryMeta.push({
         x: side * band,
         baseY: ((((i * 19) % 100) / 100) - 0.5) * BG_SPAN_Y,
-        z: -6 - (((i * 31) % 100) / 100) * 28,
+        z: -10 - (((i * 31) % 100) / 100) * 26,
         scaleX: style === 'clouds' ? baseScale * 2.1 : baseScale,
-        scaleY: style === 'clouds' ? baseScale * 0.58 : style === 'crystals' ? baseScale * 1.9 : baseScale,
+        scaleY: style === 'clouds' ? baseScale * 0.56 : style === 'crystals' ? baseScale * 1.75 : baseScale,
         scaleZ: style === 'clouds' ? baseScale * 1.15 : baseScale,
         rotX: style === 'clouds' || style === 'monolith' ? 0 : ((i * 17) % 100) * 0.04,
         rotY: ((i * 29) % 100) * 0.04,
         rotZ: style === 'clouds' || style === 'monolith' ? 0 : ((i * 13) % 100) * 0.02,
-        spinSpeed: style === 'clouds' ? 0.03 : style === 'monolith' ? 0.05 : 0.12 + ((i * 7) % 10) * 0.025,
+        spinSpeed: style === 'clouds' ? 0.02 : style === 'monolith' ? 0.035 : 0.075 + ((i * 7) % 10) * 0.015,
         driftPhase: i * 0.7,
       });
     }
 
-    for (let i = 0; i < BG_PROP_COUNT / 2; i++) {
+    for (let i = 0; i < BG_SECONDARY_COUNT; i++) {
       const side = i % 2 === 0 ? -1 : 1;
-      const band = 15 + (((i * 59) % 100) / 100) * 16;
-      const baseScale = 0.75 + (((i * 43) % 100) / 100) * 0.9;
+      const band = 18.5 + (((i * 59) % 100) / 100) * 15;
+      const baseScale = 0.6 + (((i * 43) % 100) / 100) * 0.65;
       this.bgSecondaryMeta.push({
         x: side * band,
         baseY: ((((i * 37) % 100) / 100) - 0.5) * BG_SPAN_Y,
-        z: -10 - (((i * 47) % 100) / 100) * 24,
+        z: -13 - (((i * 47) % 100) / 100) * 22,
         scaleX: baseScale,
         scaleY: baseScale,
         scaleZ: baseScale,
         rotX: 0.25,
         rotY: i * 0.5,
         rotZ: style === 'arches' ? 0.18 * side : 0,
-        spinSpeed: 0.08 + ((i * 11) % 10) * 0.02,
+        spinSpeed: 0.055 + ((i * 11) % 10) * 0.014,
         driftPhase: i * 1.1,
       });
     }
@@ -1807,36 +2315,15 @@ export class OrbitaThreeRenderer {
   }
 
   private applyWorldPropColors(): void {
-    const baseCol = new THREE.Color(
-      this.skin.isDark ? this.skin.palette.surface : this.skin.palette.bgTop
-    );
+    // Strictly derived from active BackgroundWorld — NEVER from the equipped Orb
+    const primaryCol = new THREE.Color(this.world.theme.propPrimary);
+    const secondaryCol = new THREE.Color(this.world.theme.propSecondary);
     const accentCol = new THREE.Color(this.world.accentColor);
-    const inkCol = new THREE.Color(this.skin.palette.ink);
-    const vividWorld =
-      this.world.propStyle === 'voxels' ||
-      this.world.propStyle === 'christmas' ||
-      this.world.propStyle === 'beach' ||
-      this.world.propStyle === 'matcha' ||
-      this.world.propStyle === 'neural' ||
-      this.world.propStyle === 'snow';
 
     if (this.bgPrimaryInstances) {
       for (let i = 0; i < BG_PROP_COUNT; i++) {
-        // Sculptural tonal contrast so light-theme and themed worlds read vibrantly
-        const useAccent = vividWorld ? i % 2 === 0 : i % 4 === 0;
-        const target = useAccent ? accentCol : inkCol;
-        const mix = vividWorld
-          ? useAccent
-            ? 0.48
-            : 0.22
-          : this.skin.isDark
-            ? useAccent
-              ? 0.34
-              : 0.14
-            : useAccent
-              ? 0.28
-              : 0.16;
-        _col.copy(baseCol).lerp(target, mix);
+        const useAccent = i % 5 === 0;
+        _col.copy(primaryCol).lerp(useAccent ? accentCol : secondaryCol, useAccent ? 0.28 : (i % 3) * 0.16);
         this.bgPrimaryInstances.setColorAt(i, _col);
       }
       if (this.bgPrimaryInstances.instanceColor) {
@@ -1845,13 +2332,8 @@ export class OrbitaThreeRenderer {
     }
 
     if (this.bgSecondaryInstances) {
-      for (let i = 0; i < BG_PROP_COUNT / 2; i++) {
-        const mix = vividWorld
-          ? 0.45 + (i % 3) * 0.1
-          : this.skin.isDark
-            ? 0.3 + (i % 3) * 0.1
-            : 0.24 + (i % 3) * 0.08;
-        _col.copy(baseCol).lerp(accentCol, mix);
+      for (let i = 0; i < BG_SECONDARY_COUNT; i++) {
+        _col.copy(secondaryCol).lerp(accentCol, 0.18 + (i % 3) * 0.08);
         this.bgSecondaryInstances.setColorAt(i, _col);
       }
       if (this.bgSecondaryInstances.instanceColor) {
@@ -1859,8 +2341,9 @@ export class OrbitaThreeRenderer {
       }
     }
 
+    const warmGold = _col2.set(this.world.isDark ? '#FACC15' : '#D97706');
     for (let i = 0; i < BG_MOTE_COUNT; i++) {
-      _col.copy(i % 2 === 0 ? accentCol : _col2.set(this.skin.palette.sweetSpot));
+      _col.copy(i % 2 === 0 ? accentCol : warmGold);
       this.bgMotes.setColorAt(i, _col);
     }
     if (this.bgMotes.instanceColor) {
@@ -1868,27 +2351,401 @@ export class OrbitaThreeRenderer {
     }
   }
 
+  private clearHeroBodyGroup(): void {
+    for (let i = this.heroBodyGroup.children.length - 1; i >= 0; i--) {
+      const child = this.heroBodyGroup.children[i];
+      this.heroBodyGroup.remove(child);
+      child.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          if (obj.userData.ownedGeo !== false) {
+            obj.geometry.dispose();
+          }
+          if (obj.userData.ownedMat === true) {
+            if (Array.isArray(obj.material)) {
+              obj.material.forEach((m) => m.dispose());
+            } else {
+              obj.material.dispose();
+            }
+          }
+        }
+      });
+    }
+  }
+
+  private addOwnedMesh(
+    parent: THREE.Group,
+    geo: THREE.BufferGeometry,
+    mat: THREE.Material,
+    ownedMat = false
+  ): THREE.Mesh {
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = this.renderProfile.enableShadows;
+    mesh.userData.ownedGeo = true;
+    mesh.userData.ownedMat = ownedMat;
+    parent.add(mesh);
+    return mesh;
+  }
+
+  private getCachedSweetArcGeo(widthRad: number): THREE.TorusGeometry {
+    const quantizedKey = Math.max(8, Math.min(157, Math.round(widthRad * 25)));
+    let geo = this.sweetArcGeoCache.get(quantizedKey);
+    if (!geo) {
+      geo = new THREE.TorusGeometry(1, 0.055, 10, 24, quantizedKey / 25);
+      this.sweetArcGeoCache.set(quantizedKey, geo);
+    }
+    return geo;
+  }
+
+  private rebuildHeroOrbAssembly(shape: OrbShape): void {
+    this.clearHeroBodyGroup();
+    const orbR = ORB_RADIUS * WORLD_TO_3D;
+    const g = this.heroBodyGroup;
+
+    if (shape === 'saturn') {
+      // Sculpted celestial planet + flat beveled champagne ring
+      this.addOwnedMesh(g, new THREE.SphereGeometry(orbR * 0.88, 28, 24), this.orbBodyMat);
+      const ringGeo = new THREE.TorusGeometry(orbR * 1.44, orbR * 0.14, 12, 48);
+      ringGeo.scale(1, 1, 0.16);
+      const ring = this.addOwnedMesh(g, ringGeo, this.orbTrimMat);
+      ring.rotation.set(Math.PI / 2.6, 0.2, 0.35);
+      return;
+    }
+
+    if (shape === 'ornament') {
+      // Hand-blown glass bauble + brushed gold crown cap + delicate bail loop + hairline gold band
+      this.addOwnedMesh(g, new THREE.SphereGeometry(orbR * 0.94, 28, 22), this.orbBodyMat);
+      const cap = this.addOwnedMesh(
+        g,
+        new THREE.CylinderGeometry(orbR * 0.24, orbR * 0.3, orbR * 0.26, 16),
+        this.orbTrimMat
+      );
+      cap.position.y = orbR * 0.96;
+      const loop = this.addOwnedMesh(
+        g,
+        new THREE.TorusGeometry(orbR * 0.16, orbR * 0.035, 8, 20),
+        this.orbTrimMat
+      );
+      loop.position.y = orbR * 1.18;
+      const band = this.addOwnedMesh(
+        g,
+        new THREE.TorusGeometry(orbR * 0.955, orbR * 0.032, 8, 36),
+        this.orbTrimMat
+      );
+      band.rotation.x = Math.PI / 2;
+      return;
+    }
+
+    if (shape === 'beachball') {
+      // Crisp 6-panel striped coastal ball + twin porcelain polar buttons
+      if (!this.beachballTex) this.beachballTex = createBeachballTexture();
+      const ballMat = new THREE.MeshPhysicalMaterial({
+        map: this.beachballTex,
+        metalness: 0.04,
+        roughness: 0.16,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.08,
+      });
+      this.addOwnedMesh(g, new THREE.SphereGeometry(orbR * 0.98, 28, 20), ballMat, true);
+      const capGeo = new THREE.CylinderGeometry(orbR * 0.22, orbR * 0.26, orbR * 0.08, 16);
+      const topCap = this.addOwnedMesh(g, capGeo, this.orbCoreMat);
+      topCap.position.y = orbR * 0.95;
+      return;
+    }
+
+    if (shape === 'voxel') {
+      // Crisp mineral-and-grass voxel block with NearestFilter pixel art texture
+      if (!this.voxelTex) this.voxelTex = createVoxelTexture();
+      const voxelMat = new THREE.MeshStandardMaterial({
+        map: this.voxelTex,
+        metalness: 0.08,
+        roughness: 0.42,
+      });
+      const cube = this.addOwnedMesh(
+        g,
+        new THREE.BoxGeometry(orbR * 1.48, orbR * 1.48, orbR * 1.48),
+        voxelMat,
+        true
+      );
+      cube.rotation.set(0.32, 0.42, 0);
+      return;
+    }
+
+    if (shape === 'disco') {
+      // Faceted brushed-silver mirror mosaic sphere
+      if (!this.discoTex) this.discoTex = createDiscoMosaicTexture();
+      const discoMat = new THREE.MeshPhysicalMaterial({
+        map: this.discoTex,
+        metalness: 0.96,
+        roughness: 0.14,
+        clearcoat: 0.9,
+        flatShading: true,
+      });
+      this.addOwnedMesh(g, new THREE.IcosahedronGeometry(orbR * 1.0, 2), discoMat, true);
+      return;
+    }
+
+    if (shape === 'boba') {
+      // Frosted tapered milk-tea cup + porcelain lid + angled espresso straw + pearl band
+      const cup = this.addOwnedMesh(
+        g,
+        new THREE.CylinderGeometry(orbR * 0.78, orbR * 0.56, orbR * 1.38, 24),
+        this.orbBodyMat
+      );
+      cup.rotation.z = -0.1;
+      const lidMat = new THREE.MeshPhysicalMaterial({
+        color: '#FFFBEB',
+        metalness: 0.06,
+        roughness: 0.2,
+        clearcoat: 0.9,
+      });
+      const lid = this.addOwnedMesh(
+        g,
+        new THREE.CylinderGeometry(orbR * 0.84, orbR * 0.84, orbR * 0.14, 24),
+        lidMat,
+        true
+      );
+      lid.position.set(orbR * 0.07, orbR * 0.72, 0);
+      lid.rotation.z = -0.1;
+      const straw = this.addOwnedMesh(
+        g,
+        new THREE.CylinderGeometry(orbR * 0.11, orbR * 0.11, orbR * 0.95, 12),
+        this.orbTrimMat
+      );
+      straw.position.set(orbR * 0.22, orbR * 1.05, 0);
+      straw.rotation.z = -0.26;
+      // Subtle tapioca pearl collar at base
+      for (let i = 0; i < 6; i++) {
+        const a = (i * Math.PI * 2) / 6;
+        const pearl = this.addOwnedMesh(g, new THREE.SphereGeometry(orbR * 0.13, 10, 8), this.orbTrimMat);
+        pearl.position.set(
+          Math.cos(a) * orbR * 0.44 - orbR * 0.05,
+          -orbR * 0.5,
+          Math.sin(a) * orbR * 0.44
+        );
+      }
+      return;
+    }
+
+    if (shape === 'toiletRoll') {
+      // Matte quilted ivory cylinder + warm kraft cardboard core + clean curved sheet tab
+      const roll = this.addOwnedMesh(
+        g,
+        new THREE.CylinderGeometry(orbR * 0.82, orbR * 0.82, orbR * 1.34, 28),
+        this.orbBodyMat
+      );
+      roll.rotation.set(0.28, 0, 0.22);
+      const coreMat = new THREE.MeshStandardMaterial({
+        color: '#A16207',
+        roughness: 0.72,
+        metalness: 0.05,
+      });
+      const innerCore = this.addOwnedMesh(
+        g,
+        new THREE.CylinderGeometry(orbR * 0.3, orbR * 0.3, orbR * 1.38, 16),
+        coreMat,
+        true
+      );
+      innerCore.rotation.set(0.28, 0, 0.22);
+      const flap = this.addOwnedMesh(
+        g,
+        new THREE.BoxGeometry(orbR * 0.08, orbR * 1.26, orbR * 0.62),
+        this.orbBodyMat
+      );
+      flap.position.set(orbR * 0.82, -orbR * 0.16, orbR * 0.22);
+      flap.rotation.set(0.22, 0.18, 0.22);
+      return;
+    }
+
+    if (shape === 'donut') {
+      // Golden brioche torus + glossy sculpted frosting cap + 6 crisp sprinkles
+      const doughMat = new THREE.MeshStandardMaterial({
+        color: '#D99B52',
+        roughness: 0.52,
+        metalness: 0.06,
+      });
+      this.addOwnedMesh(g, new THREE.TorusGeometry(orbR * 0.66, orbR * 0.38, 18, 36), doughMat, true);
+      const glaze = this.addOwnedMesh(
+        g,
+        new THREE.TorusGeometry(orbR * 0.67, orbR * 0.34, 16, 36),
+        this.orbBodyMat
+      );
+      glaze.position.z = orbR * 0.12;
+      for (let i = 0; i < 6; i++) {
+        const a = (i * Math.PI * 2) / 6 + 0.3;
+        const spr = this.addOwnedMesh(
+          g,
+          new THREE.CylinderGeometry(orbR * 0.04, orbR * 0.04, orbR * 0.18, 6),
+          this.orbTrimMat
+        );
+        spr.position.set(Math.cos(a) * orbR * 0.68, Math.sin(a) * orbR * 0.68, orbR * 0.45);
+        spr.rotation.z = a + 0.8;
+      }
+      return;
+    }
+
+    if (shape === 'ducky') {
+      // Sculpted porcelain bath ducky (body + head + coral beak + subtle obsidian eyes)
+      const bodyGeo = new THREE.SphereGeometry(orbR * 0.72, 22, 18);
+      bodyGeo.scale(1.22, 0.84, 0.92);
+      const body = this.addOwnedMesh(g, bodyGeo, this.orbBodyMat);
+      body.position.set(-orbR * 0.06, -orbR * 0.28, 0);
+      const head = this.addOwnedMesh(g, new THREE.SphereGeometry(orbR * 0.48, 20, 16), this.orbBodyMat);
+      head.position.set(orbR * 0.24, orbR * 0.44, 0);
+      const beakMat = new THREE.MeshPhysicalMaterial({
+        color: '#F97316',
+        roughness: 0.24,
+        clearcoat: 0.8,
+      });
+      const beak = this.addOwnedMesh(g, new THREE.ConeGeometry(orbR * 0.18, orbR * 0.42, 12), beakMat, true);
+      beak.rotation.z = -Math.PI / 2;
+      beak.position.set(orbR * 0.78, orbR * 0.42, 0);
+      const eyeMat = new THREE.MeshStandardMaterial({ color: '#0F172A', roughness: 0.15, metalness: 0.2 });
+      const eyeGeo = new THREE.SphereGeometry(orbR * 0.08, 10, 8);
+      const leftEye = this.addOwnedMesh(g, eyeGeo, eyeMat, true);
+      leftEye.position.set(orbR * 0.56, orbR * 0.58, orbR * 0.24);
+      const rightEye = this.addOwnedMesh(g, new THREE.SphereGeometry(orbR * 0.08, 10, 8), eyeMat);
+      rightEye.position.set(orbR * 0.56, orbR * 0.58, -orbR * 0.24);
+      return;
+    }
+
+    if (shape === 'visor') {
+      // Matte crewmate suit + curved glossy cyan glass visor + rounded backpack
+      const suit = this.addOwnedMesh(
+        g,
+        new THREE.CapsuleGeometry(orbR * 0.62, orbR * 0.52, 10, 20),
+        this.orbBodyMat
+      );
+      suit.position.x = orbR * 0.08;
+      const pack = this.addOwnedMesh(
+        g,
+        new THREE.CapsuleGeometry(orbR * 0.26, orbR * 0.42, 8, 14),
+        this.orbBodyMat
+      );
+      pack.position.set(-orbR * 0.58, -orbR * 0.05, 0);
+      const visorMat = new THREE.MeshPhysicalMaterial({
+        color: '#7DD3FC',
+        metalness: 0.2,
+        roughness: 0.06,
+        clearcoat: 1.0,
+        emissive: new THREE.Color('#38BDF8'),
+        emissiveIntensity: 0.24,
+      });
+      const visorGeo = new THREE.SphereGeometry(orbR * 0.44, 20, 14);
+      visorGeo.scale(1.15, 0.72, 0.76);
+      const visor = this.addOwnedMesh(g, visorGeo, visorMat, true);
+      visor.position.set(orbR * 0.36, orbR * 0.26, orbR * 0.36);
+      return;
+    }
+
+    if (shape === 'rocket') {
+      // Lathe-turned sleek fuselage + contrast nosecone + 3 swept fins + sapphire porthole
+      const hullPts = [
+        new THREE.Vector2(0.0, -orbR * 0.92),
+        new THREE.Vector2(orbR * 0.36, -orbR * 0.84),
+        new THREE.Vector2(orbR * 0.52, -orbR * 0.22),
+        new THREE.Vector2(orbR * 0.48, orbR * 0.42),
+        new THREE.Vector2(orbR * 0.32, orbR * 0.72),
+        new THREE.Vector2(0.0, orbR * 1.18),
+      ];
+      this.addOwnedMesh(g, new THREE.LatheGeometry(hullPts, 20), this.orbBodyMat);
+      const finGeo = new THREE.BoxGeometry(orbR * 0.44, orbR * 0.52, orbR * 0.08);
+      for (let i = 0; i < 3; i++) {
+        const a = (i * Math.PI * 2) / 3;
+        const fin = this.addOwnedMesh(g, finGeo, this.orbTrimMat);
+        fin.position.set(Math.cos(a) * orbR * 0.54, -orbR * 0.58, Math.sin(a) * orbR * 0.54);
+        fin.rotation.y = -a;
+        fin.rotation.z = -0.35;
+      }
+      const porthole = this.addOwnedMesh(
+        g,
+        new THREE.TorusGeometry(orbR * 0.2, orbR * 0.045, 8, 20),
+        this.orbTrimMat
+      );
+      porthole.position.set(0, orbR * 0.16, orbR * 0.48);
+      return;
+    }
+
+    if (shape === 'coin') {
+      // Stepped minted medallion with raised rim & embossed diamond center
+      const coinPts = [
+        new THREE.Vector2(0.0, -orbR * 0.16),
+        new THREE.Vector2(orbR * 0.84, -orbR * 0.16),
+        new THREE.Vector2(orbR * 0.96, -orbR * 0.22),
+        new THREE.Vector2(orbR * 1.04, -orbR * 0.18),
+        new THREE.Vector2(orbR * 1.04, orbR * 0.18),
+        new THREE.Vector2(orbR * 0.96, orbR * 0.22),
+        new THREE.Vector2(orbR * 0.84, orbR * 0.16),
+        new THREE.Vector2(0.0, orbR * 0.16),
+      ];
+      const coinGeo = new THREE.LatheGeometry(coinPts, 36);
+      coinGeo.rotateX(Math.PI / 2);
+      this.addOwnedMesh(g, coinGeo, this.orbBodyMat);
+      const relief = this.addOwnedMesh(g, new THREE.OctahedronGeometry(orbR * 0.36, 0), this.orbTrimMat);
+      relief.scale.set(0.85, 1.15, 0.35);
+      relief.position.z = orbR * 0.16;
+      return;
+    }
+
+    if (shape === 'ufo') {
+      // Sleek lathe-turned metallic saucer + translucent dome + 6 minimal rim beads
+      const saucerPts = [
+        new THREE.Vector2(0.0, -orbR * 0.32),
+        new THREE.Vector2(orbR * 0.65, -orbR * 0.24),
+        new THREE.Vector2(orbR * 1.24, -orbR * 0.02),
+        new THREE.Vector2(orbR * 1.18, orbR * 0.1),
+        new THREE.Vector2(orbR * 0.56, orbR * 0.24),
+        new THREE.Vector2(0.0, orbR * 0.26),
+      ];
+      this.addOwnedMesh(g, new THREE.LatheGeometry(saucerPts, 28), this.orbBodyMat);
+      const domeMat = new THREE.MeshPhysicalMaterial({
+        color: '#A7F3D0',
+        metalness: 0.12,
+        roughness: 0.08,
+        clearcoat: 1.0,
+        transparent: true,
+        opacity: 0.82,
+      });
+      const dome = this.addOwnedMesh(
+        g,
+        new THREE.SphereGeometry(orbR * 0.52, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.58),
+        domeMat,
+        true
+      );
+      dome.position.y = orbR * 0.16;
+      for (let i = 0; i < 6; i++) {
+        const a = (i * Math.PI * 2) / 6;
+        const bead = this.addOwnedMesh(g, new THREE.SphereGeometry(orbR * 0.075, 8, 6), this.orbTrimMat);
+        bead.position.set(Math.cos(a) * orbR * 1.02, -orbR * 0.02, Math.sin(a) * orbR * 1.02);
+      }
+      return;
+    }
+
+    if (shape === 'snowflake') {
+      // Precision 6-axis cut ice crystal + central faceted diamond jewel
+      this.addOwnedMesh(g, createExtrudedOrbShapeGeometry('snowflake', orbR), this.orbBodyMat);
+      const center = this.addOwnedMesh(g, new THREE.OctahedronGeometry(orbR * 0.34, 0), this.orbCoreMat);
+      center.scale.set(1, 1, 0.55);
+      center.position.z = orbR * 0.36;
+      return;
+    }
+
+    // Classic architectural & sculpted geometric shapes (circle, diamond, prism, ring, star, origami, hexagon, crescent, nova, shuriken, neural)
+    this.addOwnedMesh(g, createExtrudedOrbShapeGeometry(shape, orbR), this.orbBodyMat);
+
+    // Subtle precision horological equatorial inlay on classic radial silhouettes
+    if (shape === 'circle' || shape === 'diamond' || shape === 'hexagon' || shape === 'nova') {
+      const inlay = this.addOwnedMesh(
+        g,
+        new THREE.TorusGeometry(orbR * 1.05, orbR * 0.036, 10, 40),
+        this.orbTrimMat
+      );
+      inlay.rotation.x = Math.PI / 2.2;
+    }
+  }
+
   public setSkin(skin: GameSkin): void {
     this.skin = skin;
-    if (skin.orbShape !== this.currentOrbShape) {
-      this.currentOrbShape = skin.orbShape;
-      const nextGeo = createExtrudedOrbShapeGeometry(skin.orbShape, ORB_RADIUS * WORLD_TO_3D);
-      this.heroBodyMesh.geometry.dispose();
-      this.heroBodyMesh.geometry = nextGeo;
-
-      // Hide spherical Fresnel wrap on iconic geometric/novelty shapes so silhouettes read razor-sharp
-      const hideRoundWrap =
-        skin.orbShape === 'voxel' ||
-        skin.orbShape === 'toiletRoll' ||
-        skin.orbShape === 'ducky' ||
-        skin.orbShape === 'ufo' ||
-        skin.orbShape === 'boba' ||
-        skin.orbShape === 'snowflake' ||
-        skin.orbShape === 'rocket';
-      this.heroFresnelMesh.visible = !hideRoundWrap;
-      this.heroGimbalOuter.visible = !hideRoundWrap;
-    }
-    this.applySkinPalette(skin);
+    this.applyOrbAppearance(skin);
   }
 
   public setTrailStyle(trailStyle: TrailStyleId): void {
@@ -1901,119 +2758,287 @@ export class OrbitaThreeRenderer {
     if (nextWorld.id === this.world.id) return;
     this.world = nextWorld;
     this.rebuildBackgroundWorld();
-    this.updateSkyAndFog();
+    this.applyWorldTheme();
   }
 
   private updateSkyAndFog(): void {
-    const p = this.skin.palette;
-    const bgColor = new THREE.Color(p.bgBottom).lerp(new THREE.Color(p.bgTop), 0.45);
-    this.scene.background = bgColor;
-    this.scene.fog = new THREE.FogExp2(bgColor, this.skin.isDark ? 0.014 : 0.0115);
+    const t = this.world.theme;
+    this.bgBaseColorScratch.set(t.bgBottom).lerp(_col.set(t.bgTop), 0.45);
+    if (this.scene.background instanceof THREE.Color) {
+      this.scene.background.copy(this.bgBaseColorScratch);
+    } else {
+      this.scene.background = this.bgBaseColorScratch.clone();
+    }
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.color.copy(this.bgBaseColorScratch);
+      this.scene.fog.density = this.world.isDark ? 0.0135 : 0.0105;
+    } else {
+      this.scene.fog = new THREE.FogExp2(
+        this.bgBaseColorScratch.clone(),
+        this.world.isDark ? 0.0135 : 0.0105
+      );
+    }
 
-    this.backdropMat.uniforms.uTopColor.value.set(p.bgTop);
-    this.backdropMat.uniforms.uBottomColor.value.set(p.bgBottom);
+    this.backdropMat.uniforms.uTopColor.value.set(t.bgTop);
+    this.backdropMat.uniforms.uBottomColor.value.set(t.bgBottom);
     this.backdropMat.uniforms.uAccentColor.value.set(this.world.accentColor);
-    this.backdropMat.uniforms.uSecondaryColor.value.set(p.prismGate);
-    this.backdropMat.uniforms.uIsDark.value = this.skin.isDark ? 1.0 : 0.0;
+    this.backdropMat.uniforms.uSecondaryColor.value.set(t.propSecondary);
+    this.backdropMat.uniforms.uIsDark.value = this.world.isDark ? 1.0 : 0.0;
+    this.backdropMat.uniforms.uStarIntensity.value = 0;
+    this.backdropMat.uniforms.uSlipstream.value = 0;
+    this.lastAppliedAltitude = -1;
   }
 
-  private applySkinPalette(skin: GameSkin): void {
-    const p = skin.palette;
-    const finish = getFinishPbrParams(skin.materialFinish);
+  /**
+   * Smoothly evolves sky gradient, horizon fog, studio rim light, corridor tint,
+   * starlight, and atmospheric slipstream as the player climbs higher (zero-GC).
+   */
+  private updateDynamicAltitudeAtmosphere(altitude: number): void {
+    if (Math.abs(altitude - this.lastAppliedAltitude) < 0.25) return;
+    this.lastAppliedAltitude = altitude;
+
+    const t = this.world.theme;
+    const isDark = this.world.isDark;
+    const sample = computeAltitudeAtmosphere(
+      altitude,
+      {
+        bgTop: t.bgTop,
+        bgBottom: t.bgBottom,
+        accentColor: this.world.accentColor,
+        secondaryColor: t.propSecondary,
+      },
+      isDark
+    );
+
+    this.backdropMat.uniforms.uTopColor.value.setRGB(
+      sample.topRgb.r,
+      sample.topRgb.g,
+      sample.topRgb.b
+    );
+    this.backdropMat.uniforms.uBottomColor.value.setRGB(
+      sample.bottomRgb.r,
+      sample.bottomRgb.g,
+      sample.bottomRgb.b
+    );
+    this.backdropMat.uniforms.uAccentColor.value.setRGB(
+      sample.accentRgb.r,
+      sample.accentRgb.g,
+      sample.accentRgb.b
+    );
+    this.backdropMat.uniforms.uSecondaryColor.value.setRGB(
+      sample.secondaryRgb.r,
+      sample.secondaryRgb.g,
+      sample.secondaryRgb.b
+    );
+    this.backdropMat.uniforms.uStarIntensity.value = sample.starIntensity;
+    this.backdropMat.uniforms.uSlipstream.value = sample.slipstreamIntensity;
+
+    if (this.scene.background instanceof THREE.Color) {
+      this.scene.background.setRGB(sample.fogRgb.r, sample.fogRgb.g, sample.fogRgb.b);
+    }
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.color.setRGB(sample.fogRgb.r, sample.fogRgb.g, sample.fogRgb.b);
+      const baseDensity = isDark ? 0.0135 : 0.0105;
+      this.scene.fog.density = baseDensity * sample.fogDensityScale;
+    }
+
+    // Harmonize ambient hemisphere ground bounce, rim light & corridor depth rings with elevation
+    if (isDark) {
+      this.hemiLight.groundColor.setRGB(
+        sample.bottomRgb.r * 1.15,
+        sample.bottomRgb.g * 1.15,
+        sample.bottomRgb.b * 1.25
+      );
+    } else {
+      this.hemiLight.groundColor.setRGB(sample.topRgb.r, sample.topRgb.g, sample.topRgb.b);
+    }
+    this.rimLight.color.setRGB(sample.rimRgb.r, sample.rimRgb.g, sample.rimRgb.b);
+    if (this.softboxSide) {
+      this.softboxSide.color.setRGB(sample.rimRgb.r, sample.rimRgb.g, sample.rimRgb.b);
+    }
+
+    // Subtle elevation tint on corridor depth rings & background motes so speed & height pop
+    _col.set(t.ink);
+    this.corridorRingMat.color
+      .copy(_col)
+      .lerp(this.rimLight.color, Math.min(0.65, sample.blendStrength * 0.72));
+    this.corridorRingMat.opacity =
+      (isDark ? 0.16 : 0.09) + sample.altitudeProgress * (isDark ? 0.08 : 0.055);
+  }
+
+  /** Updates ONLY the 3D environment, studio lighting, world architecture & world-harmonized gameplay elements. */
+  private applyWorldTheme(): void {
+    const w = this.world;
+    const t = w.theme;
+    const isDark = w.isDark;
 
     this.updateSkyAndFog();
 
-    // Harmonize lighting rig with light/dark theme
-    this.hemiLight.color.set(skin.isDark ? '#CFE8FF' : '#FFFFFF');
-    this.hemiLight.groundColor.set(skin.isDark ? '#1E293B' : p.bgTop);
-    this.hemiLight.intensity = skin.isDark ? 0.88 : 1.02;
-    this.keyLight.intensity = skin.isDark ? 1.9 : 1.55;
-    this.rimLight.color.set(this.world.accentColor);
-    this.rimLight.intensity = skin.isDark ? 1.25 : 0.85;
-    this.orbLight.color.set(p.orbCore);
+    // Studio lighting rig calibrated strictly to the active Background World
+    this.hemiLight.color.set(isDark ? '#D6EAFF' : '#FFFFFF');
+    this.hemiLight.groundColor.set(isDark ? '#162032' : t.bgTop);
+    this.hemiLight.intensity = isDark ? 0.92 : 1.04;
+    this.keyLight.intensity = isDark ? 1.85 : 1.5;
+    this.rimLight.color.set(w.accentColor);
+    this.rimLight.intensity = isDark ? 1.15 : 0.78;
 
     if (this.softboxTop) {
-      this.softboxTop.intensity = skin.isDark ? 3.2 : 2.1;
-      this.softboxTop.color.set(skin.isDark ? '#F8FAFC' : '#FFFBF2');
+      this.softboxTop.intensity = isDark ? 3.0 : 2.0;
+      this.softboxTop.color.set(isDark ? '#F8FAFC' : '#FFFBF2');
     }
     if (this.softboxSide) {
-      this.softboxSide.intensity = skin.isDark ? 2.2 : 1.4;
-      this.softboxSide.color.set(this.world.accentColor);
+      this.softboxSide.intensity = isDark ? 2.0 : 1.3;
+      this.softboxSide.color.set(w.accentColor);
+    }
+
+    const sweetHex = isDark ? '#FFCA3A' : '#D97706';
+    const prismHex = isDark ? '#2EE6B8' : '#0D9488';
+    const tetherHex = isDark ? '#E2F1F8' : '#334155';
+
+    // Title Astrolabe & Corridor Architecture
+    this.titleStageMat.color.set(t.ink);
+    this.titleStageMat.opacity = isDark ? 0.28 : 0.18;
+    this.titleStageAccentMat.color.set(w.accentColor);
+    this.titleStageAccentMat.emissive.set(w.accentColor);
+    this.titleStageGlowMat.color.set(w.accentColor);
+    this.titleStageGlowMat.opacity = isDark ? 0.18 : 0.12;
+
+    this.corridorRingMat.color.set(t.ink);
+    this.corridorRingMat.opacity = isDark ? 0.16 : 0.09;
+
+    this.railMat.color.set(t.ink);
+    this.railMat.opacity = isDark ? 0.18 : 0.11;
+    this.trackMat.color.set(t.ink);
+    this.trackMat.opacity = isDark ? 0.22 : 0.14;
+    this.bestLineMat.color.set(sweetHex);
+    this.bestLineMat.emissive.set(sweetHex);
+    this.abyssMat.color.set(w.accentColor);
+
+    this.sweetMat.color.set(sweetHex);
+    this.sweetMat.emissive.set(sweetHex);
+    this.feverHaloMat.color.set(sweetHex);
+    this.feverHaloMat.emissive.set(sweetHex);
+    this.shieldDomeMat.color.set(prismHex);
+    this.shieldDomeMat.emissive.set(prismHex);
+
+    this.tetherMat.color.set(tetherHex);
+    this.tetherMat.emissive.set(sweetHex);
+    this.tetherSheathMat.color.set(sweetHex);
+    this.previewTetherMat.color.set(sweetHex);
+
+    // Anchors, Collectibles, Gates & Hazards harmonized with Obsidian Celestia / Gallery register
+    this.anchorBodyMat.color.set(isDark ? '#0F1E2D' : '#FAF8F4');
+    this.anchorCollarMat.color.set(isDark ? '#86A5B8' : '#B8A88E');
+    this.anchorClassicMat.color.set(isDark ? '#2EE6B8' : '#0F766E');
+    this.anchorClassicMat.emissive.set(isDark ? '#2EE6B8' : '#0F766E');
+    this.anchorPulseMat.color.set(isDark ? '#FFCA3A' : '#D97706');
+    this.anchorPulseMat.emissive.set(isDark ? '#FFCA3A' : '#D97706');
+    this.anchorDrifterMat.color.set(isDark ? '#38BDF8' : '#0284C7');
+    this.anchorDrifterMat.emissive.set(isDark ? '#38BDF8' : '#0284C7');
+    this.anchorWarpMat.color.set(isDark ? '#B983FF' : '#7C3AED');
+    this.anchorWarpMat.emissive.set(isDark ? '#B983FF' : '#7C3AED');
+    this.anchorStartMat.color.set(isDark ? '#F2F8FB' : '#1C1917');
+
+    this.shardMat.color.set(isDark ? '#FFCA3A' : '#D97706');
+    this.shardMat.emissive.set(isDark ? '#F59E0B' : '#B45309');
+    this.shardGlowMat.color.set(isDark ? '#FFCA3A' : '#F59E0B');
+    this.shardGlowMat.opacity = isDark ? 0.28 : 0.16;
+
+    this.shieldPickupMat.color.set(isDark ? '#2EE6B8' : '#0284C7');
+    this.shieldPickupMat.emissive.set(isDark ? '#14B8A6' : '#0369A1');
+
+    this.gatePylonMat.color.set(prismHex);
+    this.gatePylonMat.emissive.set(prismHex);
+    this.gateBeamMat.color.set(prismHex);
+    this.gateBeamMat.opacity = isDark ? 0.28 : 0.2;
+
+    this.hazardCoreMat.color.set(isDark ? '#2A0F19' : '#3B151E');
+    this.hazardSpikeMat.color.set(isDark ? '#FF3B5C' : '#DC2626');
+    this.hazardSpikeMat.emissive.set(isDark ? '#F43F5E' : '#B91C1C');
+
+    this.bgPropMat.color.set('#FFFFFF');
+    this.bgPropMat.metalness = isDark ? 0.42 : 0.18;
+    this.bgPropMat.roughness = isDark ? 0.4 : 0.56;
+    this.bgMoteMat.opacity = isDark ? 0.52 : 0.34;
+
+    this.applyWorldPropColors();
+
+    // Keep orb glow/fresnel contrast harmonized with world brightness without altering orb colors
+    this.orbBodyMat.emissiveIntensity = isDark ? 0.24 : 0.1;
+    this.heroFresnelMat.uniforms.uIntensity.value = isDark ? 0.46 : 0.24;
+    this.heroGlowMat.opacity = isDark ? 0.24 : 0.11;
+    this.heroAuraGlintMat.uniforms.uIsDark.value = isDark ? 1.0 : 0.0;
+    this.heroAuraShardMat.emissiveIntensity =
+      this.orbAuraConfig.emissiveBoost * (isDark ? 1.15 : 0.65);
+  }
+
+  /** Updates ONLY the Hero Orb geometry, PBR material finish, orb glow & 3D aura. Never changes the World! */
+  private applyOrbAppearance(skin: GameSkin): void {
+    const p = skin.palette;
+    const finish = getFinishPbrParams(skin.materialFinish);
+
+    if (skin.orbShape !== this.currentOrbShape || this.heroBodyGroup.children.length === 0) {
+      this.currentOrbShape = skin.orbShape;
+      this.rebuildHeroOrbAssembly(skin.orbShape);
+    }
+
+    const useFlatFacets =
+      skin.orbShape === 'diamond' ||
+      skin.orbShape === 'neural' ||
+      skin.orbShape === 'origami' ||
+      skin.orbShape === 'disco';
+    if (this.orbBodyMat.flatShading !== useFlatFacets) {
+      this.orbBodyMat.flatShading = useFlatFacets;
+      this.orbBodyMat.needsUpdate = true;
     }
 
     this.orbBodyMat.color.set(p.orbCore);
     this.orbBodyMat.emissive.set(p.orbCore);
-    this.orbBodyMat.emissiveIntensity = skin.isDark ? 0.28 : 0.14;
+    this.orbBodyMat.emissiveIntensity = this.world.isDark ? 0.24 : 0.1;
     this.orbBodyMat.metalness = finish.metalness;
     this.orbBodyMat.roughness = finish.roughness;
     this.orbBodyMat.clearcoat = finish.clearcoat;
     this.orbBodyMat.clearcoatRoughness = finish.clearcoatRoughness;
     this.orbBodyMat.iridescence = finish.iridescence;
 
-    this.heroFresnelMat.uniforms.uColor.value.set(p.orbCore);
-    this.heroGlowMat.color.set(p.orbCore);
-    this.heroGlowMat.opacity = skin.isDark ? 0.42 : 0.24;
-
-    this.titleStageMat.color.set(p.ink);
-    this.titleStageMat.opacity = skin.isDark ? 0.34 : 0.22;
-    this.titleStageAccentMat.color.set(p.sweetSpot);
-    this.titleStageAccentMat.emissive.set(p.sweetSpot);
-    this.titleStageGlowMat.color.set(this.world.accentColor);
-    this.titleStageGlowMat.opacity = skin.isDark ? 0.24 : 0.16;
-
-    this.corridorRingMat.color.set(p.ink);
-    this.corridorRingMat.opacity = skin.isDark ? 0.2 : 0.12;
-
     this.orbTrimMat.color.set(p.orbRing);
-    this.shieldDomeMat.color.set(p.prismGate);
-    this.shieldDomeMat.emissive.set(p.prismGate);
-    this.feverHaloMat.color.set(p.sweetSpot);
-    this.feverHaloMat.emissive.set(p.sweetSpot);
+    this.orbLight.color.set(p.orbCore);
+    this.heroFresnelMat.uniforms.uColor.value.set(p.orbCore);
+    this.heroFresnelMat.uniforms.uIntensity.value = this.world.isDark ? 0.46 : 0.24;
+    this.heroGlowMat.color.set(p.orbCore);
+    this.heroGlowMat.opacity = this.world.isDark ? 0.24 : 0.11;
 
-    this.tetherMat.color.set(p.tether);
-    this.tetherMat.emissive.set(p.sweetSpot);
-    this.tetherSheathMat.color.set(p.sweetSpot);
-    this.previewTetherMat.color.set(p.sweetSpot);
-    this.railMat.color.set(p.ink);
-    this.railMat.opacity = skin.isDark ? 0.22 : 0.14;
-    this.bestLineMat.color.set(p.sweetSpot);
-    this.bestLineMat.emissive.set(p.sweetSpot);
-    this.abyssMat.color.set(p.orbCore);
-
-    this.sweetMat.color.set(p.sweetSpot);
-    this.sweetMat.emissive.set(p.sweetSpot);
-    this.trackMat.color.set(p.ink);
-    this.trackMat.opacity = skin.isDark ? 0.24 : 0.15;
-
-    this.anchorBodyMat.color.set(p.surface);
-    this.anchorClassicMat.color.set(p.anchorClassic);
-    this.anchorClassicMat.emissive.set(p.anchorClassic);
-    this.anchorPulseMat.color.set(p.anchorPulse);
-    this.anchorPulseMat.emissive.set(p.anchorPulse);
-    this.anchorDrifterMat.color.set(p.anchorDrifter);
-    this.anchorDrifterMat.emissive.set(p.anchorDrifter);
-    this.anchorWarpMat.color.set(p.anchorWarp);
-    this.anchorWarpMat.emissive.set(p.anchorWarp);
-    this.anchorStartMat.color.set(p.anchorStart);
-
-    this.shardMat.color.set(p.shard);
-    this.shardMat.emissive.set(p.shard);
-    this.shieldPickupMat.color.set(p.prismGate);
-    this.shieldPickupMat.emissive.set(p.prismGate);
-
-    this.gatePylonMat.color.set(p.prismGate);
-    this.gatePylonMat.emissive.set(p.prismGate);
-    this.gateBeamMat.color.set(p.prismGate);
-
-    this.hazardCoreMat.color.set(p.hazard);
-
-    this.bgPropMat.color.set('#FFFFFF');
-    this.bgPropMat.metalness = skin.isDark ? 0.48 : 0.28;
-    this.bgPropMat.roughness = skin.isDark ? 0.38 : 0.48;
-    this.bgMoteMat.opacity = skin.isDark ? 0.68 : 0.46;
+    // Keep silhouettes crisp and uncrowded:
+    // - Hide spherical Fresnel wrap on sculpted/novelty shapes
+    // - Show hairline gimbal ONLY on classic shapes without a bespoke aura
+    const sculptedSilhouette =
+      skin.orbShape === 'voxel' ||
+      skin.orbShape === 'toiletRoll' ||
+      skin.orbShape === 'ducky' ||
+      skin.orbShape === 'ufo' ||
+      skin.orbShape === 'boba' ||
+      skin.orbShape === 'snowflake' ||
+      skin.orbShape === 'rocket' ||
+      skin.orbShape === 'visor' ||
+      skin.orbShape === 'donut' ||
+      skin.orbShape === 'saturn' ||
+      skin.orbShape === 'ornament' ||
+      skin.orbShape === 'beachball' ||
+      skin.orbShape === 'coin';
+    this.heroFresnelMesh.visible = !sculptedSilhouette;
+    this.heroGimbalOuter.visible = !sculptedSilhouette && skin.auraStyle === 'none';
 
     this.syncAuraVisibility(skin.auraStyle);
-    this.applyWorldPropColors();
+
+    // Update bespoke high-tier 3D particle aura configuration strictly from the active Orb
+    this.orbAuraConfig = resolveOrbParticleAuraConfig(skin);
+    this.heroAuraShardMat.emissive.set(this.orbAuraConfig.colors[0]);
+    this.heroAuraShardMat.emissiveIntensity =
+      this.orbAuraConfig.emissiveBoost * (this.world.isDark ? 1.15 : 0.65);
+    this.heroAuraGlintMat.uniforms.uShape.value = this.orbAuraConfig.glintShape;
+    this.heroAuraGlintMat.uniforms.uIsDark.value = this.world.isDark ? 1.0 : 0.0;
+    this.heroAuraShardMesh.visible = this.orbAuraConfig.enabled;
+    this.heroAuraGlintPoints.visible = this.orbAuraConfig.enabled;
   }
 
   private syncAuraVisibility(style: OrbAuraStyle): void {
@@ -2067,16 +3092,62 @@ export class OrbitaThreeRenderer {
   public renderFrame(state: SceneFrameState): void {
     if (this.contextLost) return;
 
+    // Adaptive pixel-ratio governor for high-DPI mobile GPUs (e.g. iPhone 16 Pro 3x OLED)
+    if (this.renderProfile.adaptiveDprEnabled && !state.isTitle) {
+      this.perfFrameAccumMs += state.dt * 1000;
+      this.perfFrameCount++;
+      if (this.perfFrameCount >= 60) {
+        const avgMs = this.perfFrameAccumMs / this.perfFrameCount;
+        this.perfFrameAccumMs = 0;
+        this.perfFrameCount = 0;
+        const nextDpr = stepAdaptiveDpr(
+          this.currentWebGlDpr,
+          avgMs,
+          this.renderProfile.minWebGlDpr,
+          this.renderProfile.maxWebGlDpr
+        );
+        if (Math.abs(nextDpr - this.currentWebGlDpr) >= 0.05) {
+          this.currentWebGlDpr = nextDpr;
+          this.renderer.setPixelRatio(this.currentWebGlDpr);
+          this.renderer.setSize(this.viewWidth, this.viewHeight, false);
+        }
+      }
+    }
+
     const dt = Math.min(0.05, Math.max(0.001, state.dt));
     const camTargetY = -state.cameraY * WORLD_TO_3D;
     const camTargetX = state.isTitle
       ? state.cursorParallaxX * 1.45
       : state.orbX * WORLD_TO_3D * 0.14;
 
-    // Frame-rate independent exponential camera damping
-    const dampK = 1 - Math.exp(-8.5 * dt);
+    // Frame-rate independent exponential camera & altitude atmosphere damping
+    const targetAlt = state.isTitle ? 0 : Math.max(0, state.altitude);
+    const altDamp = 1 - Math.exp(-(state.isTitle ? 6.0 : 3.2) * dt);
+    if (Math.abs(targetAlt - this.smoothAltitude) > 220) {
+      // Snap cleanly on run restart or instant zone jump
+      this.smoothAltitude = targetAlt;
+    } else {
+      this.smoothAltitude += (targetAlt - this.smoothAltitude) * altDamp;
+    }
+    const altitudePace = computeAltitudePace(this.smoothAltitude);
+
+    const dampK = 1 - Math.exp(-8.5 * altitudePace.cameraFollowMultiplier * dt);
+    this.prevSmoothCamY = this.smoothCamY;
     this.smoothCamY += (camTargetY - this.smoothCamY) * dampK;
     this.smoothCamX += (camTargetX - this.smoothCamX) * dampK;
+
+    // Monotonic flow & integrated parallax accumulators so accelerating speed never stutters or jumps
+    const camDeltaY = this.smoothCamY - this.prevSmoothCamY;
+    const parallaxScale = state.isTitle ? 1 : altitudePace.parallaxSpeedScale;
+    this.bgFlowAccum += dt * (state.isTitle ? 1 : 1 + (parallaxScale - 1) * 1.15);
+    this.bgRushOffset += dt * Math.max(0, parallaxScale - 1) * 2.4;
+    const moteVel = state.isTitle ? 0.85 : 0.85 - Math.max(0, parallaxScale - 1) * 4.6;
+    this.bgMoteOffset += dt * moteVel;
+    if (Math.abs(camDeltaY) > 25) {
+      this.bgScrollAccum = this.smoothCamY;
+    } else {
+      this.bgScrollAccum += camDeltaY * parallaxScale;
+    }
 
     // Responsive camera distance so full WORLD_WIDTH fits cleanly on narrow 390px mobile AND 1440px desktop
     const aspect = this.viewWidth / this.viewHeight;
@@ -2092,7 +3163,9 @@ export class OrbitaThreeRenderer {
     this.smoothStudioShiftY += (targetStudioShiftY - this.smoothStudioShiftY) * studioDamp;
     this.smoothStudioZoom += (targetStudioZoom - this.smoothStudioZoom) * studioDamp;
 
-    const targetFov = state.hyperDash ? 51 : state.feverActive ? 48.5 : 46;
+    const altitudeFovBonus = state.isTitle ? 0 : altitudePace.fovBonusDeg;
+    const baseFov = 46 + altitudeFovBonus;
+    const targetFov = state.hyperDash ? baseFov + 4.8 : state.feverActive ? baseFov + 2.4 : baseFov;
     this.smoothFov += (targetFov - this.smoothFov) * (1 - Math.exp(-6 * dt));
     if (Math.abs(this.camera.fov - this.smoothFov) > 0.04) {
       this.camera.fov = this.smoothFov;
@@ -2120,6 +3193,9 @@ export class OrbitaThreeRenderer {
       this.camera.rotateZ(state.shakeRoll);
     }
 
+    // Shift sky gradient, horizon fog, lighting & stars seamlessly with climbing altitude
+    this.updateDynamicAltitudeAtmosphere(this.smoothAltitude);
+
     // Update GLSL Atmospheric Backdrop plane so it fills frustum seamlessly at every aspect ratio
     this.smoothFeverMix += ((state.feverActive ? 1 : 0) - this.smoothFeverMix) * (1 - Math.exp(-4.5 * dt));
     const backdropDist = camZ + 44;
@@ -2128,7 +3204,8 @@ export class OrbitaThreeRenderer {
     this.backdropMesh.position.set(lookX, lookY, -44);
     this.backdropMesh.scale.set(backdropW, backdropH, 1);
     this.backdropMat.uniforms.uTime.value = state.elapsedTime;
-    this.backdropMat.uniforms.uScrollY.value = this.smoothCamY;
+    this.backdropMat.uniforms.uFlowTime.value = this.bgFlowAccum;
+    this.backdropMat.uniforms.uScrollY.value = this.bgScrollAccum;
     this.backdropMat.uniforms.uFever.value = this.smoothFeverMix;
 
     // Move studio key light, softboxes & corridor rails with camera ascent
@@ -2169,20 +3246,23 @@ export class OrbitaThreeRenderer {
     this.leftRail.visible = !state.isTitle;
     this.rightRail.visible = !state.isTitle;
 
-    // 3D Corridor Depth Altitude Rings along ascent path
+    // 3D Corridor Depth Altitude Rings along ascent path (only upload when crossing interval)
     this.corridorRings.visible = !state.isTitle;
     if (this.corridorRings.visible) {
       const ringSpacing = 9.5;
       const baseIndex = Math.floor(this.smoothCamY / ringSpacing);
-      for (let i = 0; i < CORRIDOR_RING_COUNT; i++) {
-        const ringY = (baseIndex + i - 3) * ringSpacing;
-        _dummy.position.set(0, ringY, -2.4);
-        _dummy.rotation.set(0.32, 0, 0);
-        _dummy.scale.set(1, 0.55, 1);
-        _dummy.updateMatrix();
-        this.corridorRings.setMatrixAt(i, _dummy.matrix);
+      if (baseIndex !== this.lastCorridorBaseIndex) {
+        this.lastCorridorBaseIndex = baseIndex;
+        for (let i = 0; i < CORRIDOR_RING_COUNT; i++) {
+          const ringY = (baseIndex + i - 3) * ringSpacing;
+          _dummy.position.set(0, ringY, -2.4);
+          _dummy.rotation.set(0.32, 0, 0);
+          _dummy.scale.set(1, 0.55, 1);
+          _dummy.updateMatrix();
+          this.corridorRings.setMatrixAt(i, _dummy.matrix);
+        }
+        this.corridorRings.instanceMatrix.needsUpdate = true;
       }
-      this.corridorRings.instanceMatrix.needsUpdate = true;
     }
 
     // Best Altitude Ghost Ribbon
@@ -2214,104 +3294,122 @@ export class OrbitaThreeRenderer {
       : Math.atan2(-state.orbVy, state.orbVx) - Math.PI / 2;
 
     this.heroGroup.scale.set(state.orbScaleX, state.orbScaleY, 1);
-    this.heroBodyMesh.rotation.z = bankZ;
-    this.heroBodyMesh.rotation.y = state.elapsedTime * 1.45;
-    this.heroBodyMesh.rotation.x = Math.sin(state.elapsedTime * 1.8) * 0.25;
+    const keepUpright =
+      this.currentOrbShape === 'ducky' ||
+      this.currentOrbShape === 'boba' ||
+      this.currentOrbShape === 'visor' ||
+      this.currentOrbShape === 'ornament' ||
+      this.currentOrbShape === 'ufo' ||
+      this.currentOrbShape === 'toiletRoll';
+    this.heroBodyGroup.rotation.z = keepUpright
+      ? Math.sin(state.elapsedTime * 1.4) * 0.14
+      : bankZ;
+    this.heroBodyGroup.rotation.y = state.elapsedTime * 1.15;
+    this.heroBodyGroup.rotation.x = Math.sin(state.elapsedTime * 1.4) * 0.18;
 
-    this.heroGimbalOuter.rotation.x = state.elapsedTime * 2.2;
-    this.heroGimbalOuter.rotation.y = state.elapsedTime * 1.4;
-    this.heroGimbalInner.rotation.z = -state.elapsedTime * 2.8;
+    if (this.heroGimbalOuter.visible) {
+      this.heroGimbalOuter.rotation.x = state.elapsedTime * 1.6;
+      this.heroGimbalOuter.rotation.y = state.elapsedTime * 1.1;
+    }
 
     this.heroShieldDome.visible = state.shieldCount > 0;
     if (this.heroShieldDome.visible) {
-      const pulse = 1 + Math.sin(state.elapsedTime * 5) * 0.06;
+      const pulse = 1 + Math.sin(state.elapsedTime * 4.5) * 0.04;
       this.heroShieldDome.scale.setScalar(pulse);
-      this.heroShieldDome.rotation.y = state.elapsedTime * 1.1;
+      this.heroShieldDome.rotation.y = state.elapsedTime * 0.9;
     }
 
     this.heroFeverGroup.visible = state.feverActive;
     if (state.feverActive) {
-      this.heroFeverGroup.rotation.z = state.elapsedTime * 3.4;
-      this.heroFeverGroup.rotation.x = Math.sin(state.elapsedTime * 4) * 0.45;
+      this.heroFeverGroup.rotation.z = state.elapsedTime * 2.8;
+      this.heroFeverGroup.rotation.x = Math.sin(state.elapsedTime * 3.5) * 0.4;
     }
 
-    // Animate active prestige 3D aura
+    // Animate active prestige 3D aura with calm, horological precision
     if (this.auraSatellitesGroup.visible) {
-      this.auraSatellitesGroup.rotation.z = state.elapsedTime * 1.9;
-      this.auraSatellitesGroup.rotation.y = state.elapsedTime * 0.9;
+      this.auraSatellitesGroup.rotation.z = state.elapsedTime * 1.45;
+      this.auraSatellitesGroup.rotation.y = state.elapsedTime * 0.72;
     } else if (this.auraCrownRingGroup.visible) {
-      this.auraCrownRingGroup.rotation.z = -state.elapsedTime * 1.35;
-      this.auraCrownRingGroup.rotation.y = Math.sin(state.elapsedTime * 1.1) * 0.45;
+      this.auraCrownRingGroup.rotation.z = -state.elapsedTime * 1.05;
+      this.auraCrownRingGroup.rotation.y = Math.sin(state.elapsedTime * 0.9) * 0.35;
     } else if (this.auraPrismHaloGroup.visible) {
-      this.auraPrismHaloGroup.rotation.z = state.elapsedTime * 1.15;
-      this.auraPrismHaloGroup.rotation.x = Math.cos(state.elapsedTime * 1.4) * 0.42;
-      this.auraPrismHaloGroup.rotation.y = state.elapsedTime * 1.25;
+      this.auraPrismHaloGroup.rotation.z = state.elapsedTime * 0.95;
+      this.auraPrismHaloGroup.rotation.x = Math.cos(state.elapsedTime * 1.1) * 0.35;
+      this.auraPrismHaloGroup.rotation.y = state.elapsedTime * 0.95;
     } else if (this.auraSolarCoronaGroup.visible) {
-      const coronaPulse = 1 + Math.sin(state.elapsedTime * 3.8) * 0.05;
+      const coronaPulse = 1 + Math.sin(state.elapsedTime * 3.0) * 0.035;
       this.auraSolarCoronaGroup.scale.setScalar(coronaPulse);
-      this.auraSolarCoronaGroup.rotation.z = state.elapsedTime * 1.4;
-      this.auraSolarCoronaGroup.rotation.y = Math.sin(state.elapsedTime * 1.2) * 0.25;
+      this.auraSolarCoronaGroup.rotation.z = state.elapsedTime * 1.05;
+      this.auraSolarCoronaGroup.rotation.y = Math.sin(state.elapsedTime * 0.9) * 0.2;
     } else if (this.auraBubblesGroup.visible) {
-      this.auraBubblesGroup.rotation.z = state.elapsedTime * 1.1;
-      this.auraBubblesGroup.position.y = Math.sin(state.elapsedTime * 3.2) * 0.14;
+      this.auraBubblesGroup.rotation.z = state.elapsedTime * 0.85;
+      this.auraBubblesGroup.position.y = Math.sin(state.elapsedTime * 2.6) * 0.1;
     } else if (this.auraSprinklesGroup.visible) {
-      this.auraSprinklesGroup.rotation.z = -state.elapsedTime * 1.65;
-      this.auraSprinklesGroup.rotation.x = Math.sin(state.elapsedTime * 1.8) * 0.35;
+      this.auraSprinklesGroup.rotation.z = -state.elapsedTime * 1.25;
+      this.auraSprinklesGroup.rotation.x = Math.sin(state.elapsedTime * 1.4) * 0.28;
     } else if (this.auraDiamondHandsGroup.visible) {
-      this.auraDiamondHandsGroup.rotation.z = state.elapsedTime * 2.1;
-      this.auraDiamondHandsGroup.rotation.y = state.elapsedTime * 1.3;
+      this.auraDiamondHandsGroup.rotation.z = state.elapsedTime * 1.55;
+      this.auraDiamondHandsGroup.rotation.y = state.elapsedTime * 0.95;
     } else if (this.auraAlertPingGroup.visible) {
-      this.auraAlertPingGroup.position.y = Math.abs(Math.sin(state.elapsedTime * 5.2)) * 0.26;
-      const alertScale = 1 + Math.sin(state.elapsedTime * 6.5) * 0.08;
+      this.auraAlertPingGroup.position.y = Math.abs(Math.sin(state.elapsedTime * 4.2)) * 0.18;
+      const alertScale = 1 + Math.sin(state.elapsedTime * 5.2) * 0.05;
       this.auraAlertPingGroup.scale.setScalar(alertScale);
     }
+
+    // Sync bespoke 3D particle aura around high-tier collectible orbs (zero-GC)
+    this.syncOrbAuraParticles(ox, oy, state, speed);
+
+    const worldIsDark = this.world.isDark;
+    const worldSweetHex = worldIsDark ? '#FACC15' : '#D97706';
+    const worldPrismHex = worldIsDark ? '#22D3EE' : '#0284C7';
+    const worldTetherHex = worldIsDark ? '#E2E8F0' : '#334155';
 
     // Invulnerability pulse blink
     if (state.invuln) {
       this.orbBodyMat.emissiveIntensity = 0.55 + Math.sin(state.elapsedTime * 28) * 0.35;
     } else {
       this.orbBodyMat.emissiveIntensity = state.feverActive
-        ? 0.55
-        : this.skin.isDark
-          ? 0.28
-          : 0.14;
+        ? 0.48
+        : worldIsDark
+          ? 0.24
+          : 0.1;
     }
 
     // Dynamic Fresnel rim shell & figure-ground glow responding to Sweet Spot, Fever & Hyper Dash
     const inSweet = Boolean(state.inSweetSpot);
     const activeAccentHex = state.hyperDash
-      ? this.skin.palette.prismGate
+      ? worldPrismHex
       : state.feverActive || inSweet
-        ? this.skin.palette.sweetSpot
+        ? worldSweetHex
         : this.skin.palette.orbCore;
     this.heroFresnelMat.uniforms.uColor.value.set(activeAccentHex);
     this.heroFresnelMat.uniforms.uIntensity.value = state.hyperDash
-      ? 0.92
+      ? 0.84
       : state.feverActive
-        ? 0.85
+        ? 0.78
         : inSweet
-          ? 0.78
-          : this.skin.isDark
-            ? 0.56
-            : 0.3;
+          ? 0.68
+          : worldIsDark
+            ? 0.44
+            : 0.22;
     this.heroGlowMat.color.set(activeAccentHex);
     this.heroGlowMat.opacity = state.feverActive || state.hyperDash
-      ? 0.44
+      ? 0.38
       : inSweet
-        ? 0.34
-        : this.skin.isDark
-          ? 0.32
-          : 0.16;
+        ? 0.28
+        : worldIsDark
+          ? 0.24
+          : 0.13;
 
-    // Orb dynamic point light (balanced for light vs dark palettes so enamel tones stay saturated)
+    // Orb dynamic point light (balanced strictly against active World light/dark register)
     this.orbLight.position.set(ox, oy, 2.2);
-    const baseOrbLight = this.skin.isDark ? 2.2 : 1.05;
+    const baseOrbLight = worldIsDark ? 2.0 : 0.95;
     this.orbLight.intensity = state.feverActive
-      ? baseOrbLight + 2.0
+      ? baseOrbLight + 1.8
       : state.hyperDash
-        ? baseOrbLight + 1.7
+        ? baseOrbLight + 1.5
         : inSweet
-          ? baseOrbLight + 0.9
+          ? baseOrbLight + 0.75
           : baseOrbLight;
     this.orbLight.color.set(activeAccentHex);
 
@@ -2331,17 +3429,15 @@ export class OrbitaThreeRenderer {
         ox,
         oy,
         0.25,
-        flexScale * (inSweet ? 1.42 : 1.05)
+        flexScale * (inSweet ? 1.38 : 1.02)
       );
-      this.tetherSheathMat.color.set(
-        inSweet || state.feverActive ? this.skin.palette.sweetSpot : this.skin.palette.tether
-      );
-      this.tetherSheathMat.opacity = inSweet ? 0.44 : 0.18;
+      this.tetherSheathMat.color.set(inSweet || state.feverActive ? worldSweetHex : worldTetherHex);
+      this.tetherSheathMat.opacity = inSweet ? 0.42 : 0.16;
       this.tetherSheathMesh.visible = true;
 
       this.tetherClampRing.position.set(ax, ay, 0.14);
-      this.tetherClampRing.scale.setScalar(inSweet ? 1.14 + Math.sin(state.elapsedTime * 16) * 0.06 : 0.94);
-      this.tetherClampRing.rotation.z = state.elapsedTime * 2.4;
+      this.tetherClampRing.scale.setScalar(inSweet ? 1.12 + Math.sin(state.elapsedTime * 14) * 0.05 : 0.92);
+      this.tetherClampRing.rotation.z = state.elapsedTime * 2.0;
       this.tetherClampRing.visible = true;
 
       this.previewTetherMesh.visible = false;
@@ -2369,7 +3465,7 @@ export class OrbitaThreeRenderer {
     this.syncTrail(state, speed);
     this.syncParticles(state.particles);
     this.syncShockRings(state.rings);
-    this.syncBackgroundWorld(state.elapsedTime);
+    this.syncBackgroundWorld(this.bgFlowAccum, this.bgScrollAccum, parallaxScale);
 
     this.renderer.render(this.scene, this.camera);
   }
@@ -2436,12 +3532,12 @@ export class OrbitaThreeRenderer {
       slot.orbitTrack.scale.setScalar(orbitR);
       slot.orbitTrack.visible = isTethered || isReachable || state.isTitle;
 
-      // Sweet-Spot Golden 3D Arc (exact angle mapping: 2D angle -> 3D angle = -angle)
+      // Sweet-Spot Golden 3D Arc (cached quantized geometry pool -> zero mid-flight GPU realloc)
       slot.sweetArc.visible = isTethered || isReachable || state.isTitle;
       if (slot.sweetArc.visible) {
-        if (Math.abs(slot.sweetArcWidthCached - a.sweetArcWidth) > 0.03) {
-          slot.sweetArc.geometry.dispose();
-          slot.sweetArc.geometry = new THREE.TorusGeometry(1, 0.055, 10, 24, a.sweetArcWidth);
+        const nextGeo = this.getCachedSweetArcGeo(a.sweetArcWidth);
+        if (slot.sweetArc.geometry !== nextGeo) {
+          slot.sweetArc.geometry = nextGeo;
           slot.sweetArcWidthCached = a.sweetArcWidth;
         }
         slot.sweetArc.scale.setScalar(orbitR);
@@ -2486,35 +3582,29 @@ export class OrbitaThreeRenderer {
 
       const slot = this.shardSlots[slotIdx++];
       slot.group.visible = true;
-      const bob = Math.sin(state.elapsedTime * 3.2 + s.bobPhase) * 0.22;
-      slot.group.position.set(s.x * WORLD_TO_3D, sy + bob, 0.15);
+      const bob = Math.sin(state.elapsedTime * 2.8 + s.bobPhase) * 0.18;
+      slot.group.position.set(s.x * WORLD_TO_3D, sy + bob, 0.18);
 
       if (s.isCrown) {
-        slot.crystal.visible = false;
-        slot.band.visible = true;
-        slot.crownPoints.visible = true;
-        slot.crownPoints.rotation.y = state.elapsedTime * 2.2;
-        slot.crownPoints.rotation.x = Math.sin(state.elapsedTime * 2) * 0.3;
-        slot.band.material = this.crownMat;
-        slot.band.scale.setScalar(1.35);
-        slot.band.rotation.z = -state.elapsedTime * 1.8;
+        slot.shardGroup.visible = false;
+        slot.shieldGroup.visible = false;
+        slot.crownGroup.visible = true;
+        slot.crownDiadem.rotation.y = state.elapsedTime * 1.9 + s.bobPhase;
+        slot.crownDiadem.rotation.z = Math.sin(state.elapsedTime * 1.6 + s.bobPhase) * 0.14;
+        slot.crownHalo.rotation.z = -state.elapsedTime * 1.4;
       } else if (s.isShield) {
-        slot.crystal.visible = true;
-        slot.crystal.material = this.shieldPickupMat;
-        slot.crystal.scale.setScalar(1.22);
-        slot.crystal.rotation.y = state.elapsedTime * 2.0;
-        slot.band.visible = true;
-        slot.band.material = this.shieldPickupMat;
-        slot.band.scale.setScalar(1.32);
-        slot.band.rotation.y = -state.elapsedTime * 2.4;
-        slot.crownPoints.visible = false;
+        slot.shardGroup.visible = false;
+        slot.crownGroup.visible = false;
+        slot.shieldGroup.visible = true;
+        slot.shieldCrest.rotation.y = Math.sin(state.elapsedTime * 1.8 + s.bobPhase) * 0.52;
+        slot.shieldRing.rotation.y = -state.elapsedTime * 1.9;
+        slot.shieldRing.rotation.z = state.elapsedTime * 0.8;
       } else {
-        slot.crystal.visible = true;
-        slot.crystal.material = this.shardMat;
-        slot.crystal.scale.setScalar(1.0);
-        slot.crystal.rotation.y = state.elapsedTime * 2.4 + s.bobPhase;
-        slot.band.visible = false;
-        slot.crownPoints.visible = false;
+        slot.shieldGroup.visible = false;
+        slot.crownGroup.visible = false;
+        slot.shardGroup.visible = true;
+        slot.shardGem.rotation.y = state.elapsedTime * 2.1 + s.bobPhase;
+        slot.shardHalo.rotation.z = -state.elapsedTime * 1.5 + s.bobPhase;
       }
     }
 
@@ -2588,25 +3678,27 @@ export class OrbitaThreeRenderer {
   }
 
   private syncTrail(state: SceneFrameState, speed: number): void {
-    const count = Math.min(state.trail.length, TRAIL_POOL_SIZE);
+    const count = state.orbVisible ? Math.min(state.trail.length, TRAIL_POOL_SIZE) : 0;
     const style = this.trailStyle;
+    const worldSweetHex = this.world.isDark ? '#FFCA3A' : '#D97706';
+    const worldPrismHex = this.world.isDark ? '#2EE6B8' : '#0D9488';
     const baseColor = _trailBaseCol.set(
       state.feverActive
-        ? this.skin.palette.sweetSpot
+        ? worldSweetHex
         : state.hyperDash
-          ? this.skin.palette.prismGate
+          ? worldPrismHex
           : this.skin.palette.trail
     );
-    const accentColor = _trailAccentCol.set(this.skin.palette.sweetSpot);
+    const accentColor = _trailAccentCol.set(worldSweetHex);
 
-    for (let i = 0; i < TRAIL_POOL_SIZE; i++) {
-      if (i >= count || !state.orbVisible) {
-        _dummy.scale.setScalar(0);
-        _dummy.updateMatrix();
-        this.trailMesh.setMatrixAt(i, _dummy.matrix);
-        if (style === 'rings') this.trailRingMesh.setMatrixAt(i, _dummy.matrix);
-        continue;
-      }
+    if (count === 0) {
+      this.trailMesh.count = 0;
+      this.trailRingMesh.count = 0;
+      return;
+    }
+
+    let ringIdx = 0;
+    for (let i = 0; i < count; i++) {
 
       const pt = state.trail[i];
       const t = 1 - i / Math.max(1, count); // 1 newest (behind orb) -> 0 oldest (tail tip)
@@ -2748,40 +3840,38 @@ export class OrbitaThreeRenderer {
       this.trailMesh.setColorAt(i, _col);
 
       // Optional expanding gyro rings for the 'rings' trail
-      if (style === 'rings') {
-        if (i % 3 === 0) {
-          const rs = 0.45 + (1 - t) * 1.15;
-          _dummy.position.set(tx, ty, tz);
-          _dummy.rotation.set(0.45, state.elapsedTime * 2 + i, 0);
-          _dummy.scale.setScalar(rs);
-          _dummy.updateMatrix();
-          this.trailRingMesh.setMatrixAt(i, _dummy.matrix);
-          this.trailRingMesh.setColorAt(i, accentColor);
-        } else {
-          _dummy.scale.setScalar(0);
-          _dummy.updateMatrix();
-          this.trailRingMesh.setMatrixAt(i, _dummy.matrix);
-        }
+      if (style === 'rings' && i % 3 === 0) {
+        const rs = 0.45 + (1 - t) * 1.15;
+        _dummy.position.set(tx, ty, tz);
+        _dummy.rotation.set(0.45, state.elapsedTime * 2 + i, 0);
+        _dummy.scale.setScalar(rs);
+        _dummy.updateMatrix();
+        this.trailRingMesh.setMatrixAt(ringIdx, _dummy.matrix);
+        this.trailRingMesh.setColorAt(ringIdx, accentColor);
+        ringIdx++;
       }
     }
 
+    this.trailMesh.count = count;
     this.trailMesh.instanceMatrix.needsUpdate = true;
     if (this.trailMesh.instanceColor) this.trailMesh.instanceColor.needsUpdate = true;
     if (style === 'rings') {
-      this.trailRingMesh.instanceMatrix.needsUpdate = true;
-      if (this.trailRingMesh.instanceColor) this.trailRingMesh.instanceColor.needsUpdate = true;
+      this.trailRingMesh.count = ringIdx;
+      if (ringIdx > 0) {
+        this.trailRingMesh.instanceMatrix.needsUpdate = true;
+        if (this.trailRingMesh.instanceColor) this.trailRingMesh.instanceColor.needsUpdate = true;
+      }
+    } else {
+      this.trailRingMesh.count = 0;
     }
   }
 
   private syncParticles(particles: RenderParticle[]): void {
-    for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
+    let activeCount = 0;
+    const len = Math.min(particles.length, PARTICLE_POOL_SIZE);
+    for (let i = 0; i < len; i++) {
       const p = particles[i];
-      if (!p || !p.active) {
-        _dummy.scale.setScalar(0);
-        _dummy.updateMatrix();
-        this.particleMesh.setMatrixAt(i, _dummy.matrix);
-        continue;
-      }
+      if (!p || !p.active) continue;
       const progress = p.life / p.maxLife;
       const fade = Math.max(0.01, 1 - progress);
       const baseScale = fade * (p.size / 4.0);
@@ -2806,23 +3896,24 @@ export class OrbitaThreeRenderer {
       }
 
       _dummy.updateMatrix();
-      this.particleMesh.setMatrixAt(i, _dummy.matrix);
+      this.particleMesh.setMatrixAt(activeCount, _dummy.matrix);
       _col.set(p.color);
-      this.particleMesh.setColorAt(i, _col);
+      this.particleMesh.setColorAt(activeCount, _col);
+      activeCount++;
     }
-    this.particleMesh.instanceMatrix.needsUpdate = true;
-    if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
+    this.particleMesh.count = activeCount;
+    if (activeCount > 0) {
+      this.particleMesh.instanceMatrix.needsUpdate = true;
+      if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
+    }
   }
 
   private syncShockRings(rings: RenderShockRing[]): void {
-    for (let i = 0; i < RING_POOL_SIZE; i++) {
+    let activeCount = 0;
+    const len = Math.min(rings.length, RING_POOL_SIZE);
+    for (let i = 0; i < len; i++) {
       const r = rings[i];
-      if (!r || !r.active) {
-        _dummy.scale.setScalar(0);
-        _dummy.updateMatrix();
-        this.shockRingMesh.setMatrixAt(i, _dummy.matrix);
-        continue;
-      }
+      if (!r || !r.active) continue;
       const progress = r.life / r.maxLife;
       const rad = (r.radius + (r.maxRadius - r.radius) * (1 - (1 - progress) * (1 - progress))) * WORLD_TO_3D;
       const thickness = Math.max(0.08, 1 - progress);
@@ -2830,27 +3921,42 @@ export class OrbitaThreeRenderer {
       _dummy.rotation.set(0, 0, 0);
       _dummy.scale.set(rad, rad, thickness);
       _dummy.updateMatrix();
-      this.shockRingMesh.setMatrixAt(i, _dummy.matrix);
+      this.shockRingMesh.setMatrixAt(activeCount, _dummy.matrix);
       _col.set(r.color);
-      this.shockRingMesh.setColorAt(i, _col);
+      this.shockRingMesh.setColorAt(activeCount, _col);
+      activeCount++;
     }
-    this.shockRingMesh.instanceMatrix.needsUpdate = true;
-    if (this.shockRingMesh.instanceColor) this.shockRingMesh.instanceColor.needsUpdate = true;
+    this.shockRingMesh.count = activeCount;
+    if (activeCount > 0) {
+      this.shockRingMesh.instanceMatrix.needsUpdate = true;
+      if (this.shockRingMesh.instanceColor) this.shockRingMesh.instanceColor.needsUpdate = true;
+    }
   }
 
-  private syncBackgroundWorld(elapsed: number): void {
+  private syncBackgroundWorld(
+    flowTime: number,
+    scrollAccum: number,
+    parallaxScale: number
+  ): void {
     const wrapY = (baseY: number, parallax: number) => {
-      const rel = ((baseY - this.smoothCamY * parallax) % BG_SPAN_Y + BG_SPAN_Y * 1.5) % BG_SPAN_Y - BG_SPAN_Y * 0.5;
+      const rel =
+        (((baseY - scrollAccum * parallax) % BG_SPAN_Y) + BG_SPAN_Y * 1.5) % BG_SPAN_Y -
+        BG_SPAN_Y * 0.5;
       return this.smoothCamY + rel;
     };
 
     if (this.bgPrimaryInstances) {
       for (let i = 0; i < this.bgPrimaryMeta.length; i++) {
         const m = this.bgPrimaryMeta[i];
-        const y = wrapY(m.baseY + (this.world.propStyle === 'lanterns' ? elapsed * 1.2 : 0), 0.35);
-        const driftX = Math.sin(elapsed * 0.45 + m.driftPhase) * 0.7;
+        const lanternLift = this.world.propStyle === 'lanterns' ? flowTime * 1.2 : 0;
+        const y = wrapY(m.baseY + lanternLift - this.bgRushOffset * 0.55, 0.35);
+        const driftX = Math.sin(flowTime * 0.45 + m.driftPhase) * 0.7;
         _dummy.position.set(m.x + driftX, y, m.z);
-        _dummy.rotation.set(m.rotX + elapsed * m.spinSpeed * 0.5, m.rotY + elapsed * m.spinSpeed, m.rotZ);
+        _dummy.rotation.set(
+          m.rotX + flowTime * m.spinSpeed * 0.5,
+          m.rotY + flowTime * m.spinSpeed,
+          m.rotZ
+        );
         _dummy.scale.set(m.scaleX, m.scaleY, m.scaleZ);
         _dummy.updateMatrix();
         this.bgPrimaryInstances.setMatrixAt(i, _dummy.matrix);
@@ -2861,9 +3967,9 @@ export class OrbitaThreeRenderer {
     if (this.bgSecondaryInstances) {
       for (let i = 0; i < this.bgSecondaryMeta.length; i++) {
         const m = this.bgSecondaryMeta[i];
-        const y = wrapY(m.baseY, 0.22);
+        const y = wrapY(m.baseY - this.bgRushOffset * 0.35, 0.22);
         _dummy.position.set(m.x, y, m.z);
-        _dummy.rotation.set(m.rotX, m.rotY + elapsed * m.spinSpeed, m.rotZ);
+        _dummy.rotation.set(m.rotX, m.rotY + flowTime * m.spinSpeed, m.rotZ);
         _dummy.scale.set(m.scaleX, m.scaleY, m.scaleZ);
         _dummy.updateMatrix();
         this.bgSecondaryInstances.setMatrixAt(i, _dummy.matrix);
@@ -2873,15 +3979,131 @@ export class OrbitaThreeRenderer {
 
     for (let i = 0; i < this.bgMoteMeta.length; i++) {
       const m = this.bgMoteMeta[i];
-      const y = wrapY(m.baseY + elapsed * 0.9, 0.52);
-      const x = m.x + Math.sin(elapsed * 0.8 + m.driftPhase) * 0.8;
+      const y = wrapY(m.baseY + this.bgMoteOffset, 0.52);
+      const x = m.x + Math.sin(flowTime * 0.8 + m.driftPhase) * 0.8;
       _dummy.position.set(x, y, m.z);
-      _dummy.rotation.set(elapsed * m.spinSpeed, elapsed * 0.9, 0);
-      _dummy.scale.setScalar(m.scaleX);
+      _dummy.rotation.set(flowTime * m.spinSpeed, flowTime * 0.9, 0);
+      // Subtle vertical stretch at high climb pace for kinetic wind-streak polish
+      const stretchY = 1 + Math.max(0, parallaxScale - 1.08) * 1.15;
+      _dummy.scale.set(m.scaleX, m.scaleX * stretchY, m.scaleX);
       _dummy.updateMatrix();
       this.bgMotes.setMatrixAt(i, _dummy.matrix);
     }
     this.bgMotes.instanceMatrix.needsUpdate = true;
+  }
+
+  private syncOrbAuraParticles(
+    ox: number,
+    oy: number,
+    state: SceneFrameState,
+    speed: number
+  ): void {
+    const cfg = this.orbAuraConfig;
+    const show = state.orbVisible && cfg.enabled;
+    this.heroAuraShardMesh.visible = show;
+    this.heroAuraGlintPoints.visible = show;
+    if (!show) return;
+
+    const orbR = ORB_RADIUS * WORLD_TO_3D;
+    const speedNorm = Math.min(1.5, speed / 420);
+    // Subtle physical slipstream lag during gameplay flight; centered serene orbit on title/Atelier
+    const lagFactor = state.isTitle ? 0 : 0.0011;
+    const lagX = -state.orbVx * lagFactor;
+    const lagY = state.orbVy * lagFactor;
+
+    _auraPalette[0].set(cfg.colors[0]);
+    _auraPalette[1].set(cfg.colors[1]);
+    _auraPalette[2].set(cfg.colors[2]);
+
+    // Layer 1: Faceted metallic / gemstone micro-shards (InstancedMesh)
+    for (let i = 0; i < MAX_ORB_AURA_SHARDS; i++) {
+      if (i >= cfg.shardCount) {
+        _dummy.scale.setScalar(0);
+        _dummy.updateMatrix();
+        this.heroAuraShardMesh.setMatrixAt(i, _dummy.matrix);
+        continue;
+      }
+
+      evaluateOrbAuraParticle(
+        cfg,
+        i,
+        cfg.shardCount,
+        orbR,
+        state.elapsedTime,
+        speedNorm,
+        state.feverActive,
+        false,
+        _auraSample
+      );
+
+      const wakeWeight = (i / Math.max(1, cfg.shardCount)) * 0.9;
+      _dummy.position.set(
+        ox + _auraSample.x + lagX * wakeWeight,
+        oy + _auraSample.y + lagY * wakeWeight,
+        0.28 + _auraSample.z
+      );
+      _dummy.rotation.set(_auraSample.rotX, _auraSample.rotY, _auraSample.rotZ);
+      const s = _auraSample.scale * Math.max(0.1, _auraSample.opacity);
+      if (cfg.archetype === 'solar-embers' || cfg.archetype === 'diamond-sparkle') {
+        _dummy.scale.set(s * 0.72, s * 1.38, s * 0.72);
+      } else if (cfg.archetype === 'mercury-vortex' || cfg.archetype === 'telemetry-ping') {
+        _dummy.scale.set(s * 1.32, s * 0.52, s * 0.52);
+      } else {
+        _dummy.scale.setScalar(s);
+      }
+      _dummy.updateMatrix();
+      this.heroAuraShardMesh.setMatrixAt(i, _dummy.matrix);
+      this.heroAuraShardMesh.setColorAt(i, _auraPalette[_auraSample.colorIndex]);
+    }
+    this.heroAuraShardMesh.instanceMatrix.needsUpdate = true;
+    if (this.heroAuraShardMesh.instanceColor) {
+      this.heroAuraShardMesh.instanceColor.needsUpdate = true;
+    }
+
+    // Layer 2: Procedural GLSL 4-point jewelry star glints / diamond sparks / pearlescent bubbles
+    const posArr = this.heroAuraGlintPos;
+    const colArr = this.heroAuraGlintCol;
+    const sizeArr = this.heroAuraGlintSize;
+    const opArr = this.heroAuraGlintOpacity;
+
+    for (let i = 0; i < MAX_ORB_AURA_GLINTS; i++) {
+      const i3 = i * 3;
+      if (i >= cfg.glintCount) {
+        sizeArr[i] = 0;
+        opArr[i] = 0;
+        continue;
+      }
+
+      evaluateOrbAuraParticle(
+        cfg,
+        i,
+        cfg.glintCount,
+        orbR,
+        state.elapsedTime,
+        speedNorm,
+        state.feverActive,
+        true,
+        _auraSample
+      );
+
+      const wakeWeight = (i / Math.max(1, cfg.glintCount)) * 1.15;
+      posArr[i3] = ox + _auraSample.x + lagX * wakeWeight;
+      posArr[i3 + 1] = oy + _auraSample.y + lagY * wakeWeight;
+      posArr[i3 + 2] = 0.34 + _auraSample.z;
+
+      const c = _auraPalette[_auraSample.colorIndex];
+      colArr[i3] = c.r;
+      colArr[i3 + 1] = c.g;
+      colArr[i3 + 2] = c.b;
+
+      sizeArr[i] = _auraSample.scale * 1.18;
+      opArr[i] = _auraSample.opacity;
+    }
+
+    (this.heroAuraGlintGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (this.heroAuraGlintGeo.attributes.aColor as THREE.BufferAttribute).needsUpdate = true;
+    (this.heroAuraGlintGeo.attributes.aSize as THREE.BufferAttribute).needsUpdate = true;
+    (this.heroAuraGlintGeo.attributes.aOpacity as THREE.BufferAttribute).needsUpdate = true;
   }
 
   public dispose(): void {
@@ -2890,12 +4112,23 @@ export class OrbitaThreeRenderer {
     dom.removeEventListener('webglcontextrestored', this.handleContextRestored);
 
     this.disposeBackgroundInstances();
+    for (const geo of this.sweetArcGeoCache.values()) {
+      geo.dispose();
+    }
+    this.sweetArcGeoCache.clear();
     this.envRT?.dispose();
     this.glowTex.dispose();
     this.bumpTex.dispose();
+    this.beachballTex?.dispose();
+    this.voxelTex?.dispose();
+    this.discoTex?.dispose();
 
     this.scene.traverse((obj) => {
-      if (obj instanceof THREE.Mesh || obj instanceof THREE.InstancedMesh) {
+      if (
+        obj instanceof THREE.Mesh ||
+        obj instanceof THREE.InstancedMesh ||
+        obj instanceof THREE.Points
+      ) {
         obj.geometry.dispose();
         if (Array.isArray(obj.material)) {
           obj.material.forEach((m) => m.dispose());

@@ -5,19 +5,22 @@ interface OrbPreviewGraphicProps {
   skin: GameSkin;
   size?: number;
   className?: string;
+  surfaceTone?: 'light' | 'dark';
 }
 
 /**
- * Crisp geometric SVG representation of each skin's actual 3D orb silhouette,
- * metallic/glass finish sheen, and prestige aura ring.
+ * Crisp geometric SVG representation of each orb's 3D silhouette,
+ * metallic/glass finish sheen, and prestige aura ring on a quiet studio plinth.
  */
 export const OrbPreviewGraphic: React.FC<OrbPreviewGraphicProps> = ({
   skin,
   size = 44,
   className = '',
+  surfaceTone,
 }) => {
-  const uid = `orb-${skin.id}-${size}`;
+  const uid = `orb-${skin.id}-${size}-${surfaceTone ?? 'auto'}`;
   const { palette, orbShape, auraStyle, materialFinish } = skin;
+  const darkPlinth = surfaceTone ? surfaceTone === 'dark' : skin.isDark;
 
   const renderCoreShape = () => {
     const common = {
@@ -535,12 +538,16 @@ export const OrbPreviewGraphic: React.FC<OrbPreviewGraphicProps> = ({
     >
       <defs>
         <linearGradient id={`${uid}-bg`} x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor={palette.bgTop} />
-          <stop offset="100%" stopColor={palette.bgBottom} />
+          <stop offset="0%" stopColor={darkPlinth ? '#161D2E' : '#F6F2EA'} />
+          <stop offset="100%" stopColor={darkPlinth ? '#0E1320' : '#EBE4D7'} />
         </linearGradient>
+        <radialGradient id={`${uid}-plinth`} cx="50%" cy="46%" r="48%">
+          <stop offset="0%" stopColor={palette.orbCore} stopOpacity={darkPlinth ? '0.18' : '0.11'} />
+          <stop offset="100%" stopColor={palette.orbCore} stopOpacity="0" />
+        </radialGradient>
         <linearGradient id={`${uid}-fill`} x1="14" y1="12" x2="52" y2="54" gradientUnits="userSpaceOnUse">
           <stop offset="0%" stopColor={palette.orbCore} />
-          <stop offset="100%" stopColor={palette.sweetSpot} stopOpacity="0.85" />
+          <stop offset="100%" stopColor={palette.orbRing} stopOpacity="0.92" />
         </linearGradient>
         <radialGradient id={`${uid}-spec`} cx="38%" cy="32%" r="48%">
           <stop offset="0%" stopColor="#FFFFFF" stopOpacity={sheenOpacity} />
@@ -555,9 +562,10 @@ export const OrbPreviewGraphic: React.FC<OrbPreviewGraphicProps> = ({
         height="62"
         rx="16"
         fill={`url(#${uid}-bg)`}
-        stroke={skin.isDark ? 'rgba(255,255,255,0.14)' : 'rgba(24,24,27,0.12)'}
-        strokeWidth="1.5"
+        stroke={darkPlinth ? 'rgba(255,255,255,0.1)' : 'rgba(28,25,23,0.09)'}
+        strokeWidth="1.2"
       />
+      <rect x="2" y="2" width="60" height="60" rx="15" fill={`url(#${uid}-plinth)`} />
 
       {renderAura()}
       {renderCoreShape()}

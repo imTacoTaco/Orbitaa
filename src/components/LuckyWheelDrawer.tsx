@@ -4,6 +4,7 @@ import {
   Clock,
   Crown,
   Gem,
+  Play,
   Shield,
   Sparkles,
   X,
@@ -11,6 +12,10 @@ import {
 } from 'lucide-react';
 import { soundEngine } from '../game/audio';
 import { hapticEngine } from '../game/haptics';
+import {
+  getRewardedWheelSpinsRemainingToday,
+  normalizeMonetizationState,
+} from '../game/monetization';
 import {
   canClaimFreeDailySpin,
   getDailyBonusSpinsRemaining,
@@ -25,12 +30,14 @@ import {
 } from '../game/rules';
 import { GameSkin, getSkinById, RARITY_META } from '../game/skins';
 import { OrbPreviewGraphic } from './OrbPreviewGraphic';
+import { getUiChrome } from './uiTheme';
 
 interface LuckyWheelDrawerProps {
   profile: PlayerProfile;
   skin: GameSkin;
   dateKey: string;
-  onCommitSpin: (segmentId: string) => LuckyWheelSpinOutcome | null;
+  onCommitSpin: (segmentId: string, adSponsored?: boolean) => LuckyWheelSpinOutcome | null;
+  onRequestAdBonusSpin: (onGranted: () => void) => void;
   onEquipSkin: (skinId: string) => void;
   onClose: () => void;
 }
@@ -102,6 +109,7 @@ export const LuckyWheelDrawer: React.FC<LuckyWheelDrawerProps> = ({
   skin,
   dateKey,
   onCommitSpin,
+  onRequestAdBonusSpin,
   onEquipSkin,
   onClose,
 }) => {
@@ -117,7 +125,7 @@ export const LuckyWheelDrawer: React.FC<LuckyWheelDrawerProps> = ({
   const rotationRef = useRef<number>(22.5);
   const rafRef = useRef<number | null>(null);
   const pointerTimeoutRef = useRef<number | null>(null);
-  const pendingSegmentIdRef = useRef<string | null>(null);
+  const pendingSegmentRef = useRef<{ id: string; adSponsored: boolean } | null>(null);
   const onCommitSpinRef = useRef(onCommitSpin);
   onCommitSpinRef.current = onCommitSpin;
 
@@ -137,23 +145,28 @@ export const LuckyWheelDrawer: React.FC<LuckyWheelDrawerProps> = ({
       if (pointerTimeoutRef.current !== null) {
         window.clearTimeout(pointerTimeoutRef.current);
       }
-      if (pendingSegmentIdRef.current) {
-        const segId = pendingSegmentIdRef.current;
-        pendingSegmentIdRef.current = null;
-        onCommitSpinRef.current(segId);
+      if (pendingSegmentRef.current) {
+        const pending = pendingSegmentRef.current;
+        pendingSegmentRef.current = null;
+        onCommitSpinRef.current(pending.id, pending.adSponsored);
       }
     };
   }, []);
 
   const freeSpinReady = canClaimFreeDailySpin(profile, dateKey);
   const bonusSpinsRemaining = getDailyBonusSpinsRemaining(profile, dateKey);
+  const adSpinsRemaining = getRewardedWheelSpinsRemainingToday(profile, dateKey);
+  const noAdsOwned = normalizeMonetizationState(profile.monetization).noAdsOwned;
   const spinsUntilPity = getSpinsUntilRarePity(profile);
   const pityFilled = LUCKY_WHEEL_PITY_INTERVAL - spinsUntilPity;
   const canAffordBonus = profile.shards >= LUCKY_WHEEL_BONUS_COST;
   const canSpinNow =
     !isSpinning && (freeSpinReady || (bonusSpinsRemaining > 0 && canAffordBonus));
+  const canUseAdBonusSpin =
+    !isSpinning && !freeSpinReady && bonusSpinsRemaining > 0 && adSpinsRemaining > 0;
 
-  const goldAccent = skin.isDark ? '#F59E0B' : '#B45309';
+  const chrome = getUiChrome(skin);
+  const goldAccent = chrome.gold;
 
   const triggerPointerKick = useCallback((strength: number) => {
     setPointerKickDeg(-Math.min(20, 9 + strength * 11));
@@ -165,11 +178,9 @@ export const LuckyWheelDrawer: React.FC<LuckyWheelDrawerProps> = ({
     }, 65);
   }, []);
 
-  const handleSpin = useCallback(() => {
-    if (!canSpinNow) return;
-
+  const launchWheelSpin = useCallback((adSponsored: boolean) => {
     const pick = pickLuckyWheelSegment(profile);
-    pendingSegmentIdRef.current = pick.segment.id;
+    pendingSegmentRef.current = { id: pick.segment.id, adSponsored };
     setIsSpinning(true);
     setLastOutcome(null);
     soundEngine.playUiTap();
@@ -224,10 +235,10 @@ export const LuckyWheelDrawer: React.FC<LuckyWheelDrawerProps> = ({
         setPointerKickDeg(0);
         setIsSpinning(false);
 
-        const segId = pendingSegmentIdRef.current;
-        pendingSegmentIdRef.current = null;
-        if (segId) {
-          const outcome = onCommitSpinRef.current(segId);
+        const pending = pendingSegmentRef.current;
+        pendingSegmentRef.current = null;
+        if (pending) {
+          const outcome = onCommitSpinRef.current(pending.id, pending.adSponsored);
           if (outcome) {
             setLastOutcome(outcome);
             if (
@@ -247,7 +258,19 @@ export const LuckyWheelDrawer: React.FC<LuckyWheelDrawerProps> = ({
     };
 
     rafRef.current = window.requestAnimationFrame(step);
-  }, [canSpinNow, profile, triggerPointerKick]);
+  }, [profile, triggerPointerKick]);
+
+  const handleSpin = useCallback(() => {
+    if (!canSpinNow) return;
+    launchWheelSpin(false);
+  }, [canSpinNow, launchWheelSpin]);
+
+  const handleAdBonusSpin = useCallback(() => {
+    if (!canUseAdBonusSpin) return;
+    onRequestAdBonusSpin(() => {
+      launchWheelSpin(true);
+    });
+  }, [canUseAdBonusSpin, onRequestAdBonusSpin, launchWheelSpin]);
 
   const wonSkin = useMemo(
     () => (lastOutcome?.unlockedSkinId ? getSkinById(lastOutcome.unlockedSkinId) : null),
@@ -256,11 +279,11 @@ export const LuckyWheelDrawer: React.FC<LuckyWheelDrawerProps> = ({
 
   const isWonSkinEquipped = Boolean(wonSkin && profile.equippedSkinId === wonSkin.id);
 
-  const wedgeSurfaceA = skin.isDark ? '#161E31' : '#FFFFFF';
-  const wedgeSurfaceB = skin.isDark ? '#0F1524' : '#F4F1EA';
-  const rimOuterColor = skin.isDark ? '#25314D' : '#E7E2D8';
-  const rimInnerStroke = skin.isDark ? 'rgba(255,255,255,0.14)' : 'rgba(24,24,27,0.12)';
-  const hubSurface = skin.isDark ? '#0B0F1A' : '#18181B';
+  const wedgeSurfaceA = skin.isDark ? '#102232' : '#FFFFFF';
+  const wedgeSurfaceB = skin.isDark ? '#091521' : '#F1F5F9';
+  const rimOuterColor = skin.isDark ? '#193247' : '#E2E8F0';
+  const rimInnerStroke = skin.isDark ? 'rgba(142,224,232,0.18)' : 'rgba(15,23,42,0.12)';
+  const hubSurface = skin.isDark ? '#07111B' : '#0F172A';
 
   const ctaLabel = isSpinning
     ? 'Spinning…'
@@ -276,7 +299,7 @@ export const LuckyWheelDrawer: React.FC<LuckyWheelDrawerProps> = ({
     <div
       className="fixed inset-0 z-40 flex items-end sm:items-center justify-center p-0 sm:p-6"
       style={{
-        backgroundColor: skin.isDark ? 'rgba(8, 10, 16, 0.78)' : 'rgba(24, 24, 27, 0.38)',
+        backgroundColor: chrome.backdropScrim,
       }}
       role="dialog"
       aria-modal="true"
@@ -286,14 +309,12 @@ export const LuckyWheelDrawer: React.FC<LuckyWheelDrawerProps> = ({
       }}
     >
       <div
-        className="animate-modal-enter w-full max-w-3xl max-h-[90vh] rounded-t-3xl sm:rounded-[28px] border shadow-2xl flex flex-col overflow-hidden"
+        className="animate-modal-enter w-full max-w-3xl max-h-[90vh] rounded-t-xl sm:rounded-xl border shadow-2xl flex flex-col overflow-hidden"
         style={{
           backgroundColor: surface,
           borderColor: surfaceBorder,
           color: ink,
-          boxShadow: skin.isDark
-            ? '0 26px 60px rgba(0, 0, 0, 0.66), inset 0 1px 0 rgba(255, 255, 255, 0.09)'
-            : '0 22px 54px rgba(24, 24, 27, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.96)',
+          boxShadow: chrome.panelShadow,
         }}
       >
         {/* Header */}
@@ -448,7 +469,7 @@ export const LuckyWheelDrawer: React.FC<LuckyWheelDrawerProps> = ({
                             fill={ink}
                             fontSize={seg.shortLabel.length > 7 ? '10.5' : '11.5'}
                             fontWeight="800"
-                            fontFamily="Outfit, sans-serif"
+                            fontFamily="Oxanium, sans-serif"
                             letterSpacing="0.04em"
                           >
                             {seg.shortLabel}
@@ -524,16 +545,38 @@ export const LuckyWheelDrawer: React.FC<LuckyWheelDrawerProps> = ({
               data-testid="wheel-spin-btn"
               onClick={handleSpin}
               disabled={!canSpinNow}
-              className="w-full min-h-[52px] px-5 rounded-2xl font-display font-extrabold text-sm sm:text-base tracking-wide flex items-center justify-center gap-2 transition-transform duration-150 active:scale-[0.985] cursor-pointer disabled:opacity-55 disabled:cursor-default shadow-lg"
+              className="chamfer-cta w-full min-h-[52px] px-5 font-display font-extrabold uppercase tracking-wider text-sm sm:text-base flex items-center justify-center gap-2 transition-transform duration-150 active:scale-[0.985] cursor-pointer disabled:opacity-55 disabled:cursor-default shadow-lg"
               style={{
                 backgroundColor: canSpinNow ? orbCore : bgBottom,
-                color: canSpinNow ? '#FFFFFF' : muted,
+                color: canSpinNow ? chrome.ctaInk : muted,
                 border: canSpinNow ? 'none' : `1px solid ${surfaceBorder}`,
               }}
             >
               <Sparkles size={17} />
               <span>{ctaLabel}</span>
             </button>
+
+            {/* Opt-In Rewarded Ad Free Bonus Spin (when daily free spin is used) */}
+            {canUseAdBonusSpin && (
+              <button
+                type="button"
+                data-testid="wheel-ad-spin-btn"
+                onClick={handleAdBonusSpin}
+                className="w-full min-h-[44px] px-4 rounded-xl border font-display font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 transition-transform active:scale-[0.985] cursor-pointer"
+                style={{
+                  borderColor: prismGate,
+                  backgroundColor: bgBottom,
+                  color: prismGate,
+                }}
+              >
+                <Play size={14} fill="currentColor" />
+                <span>
+                  {noAdsOwned
+                    ? `Founder Free Bonus Spin (${adSpinsRemaining} left)`
+                    : `Watch Video · Free Bonus Spin (${adSpinsRemaining} left)`}
+                </span>
+              </button>
+            )}
 
             {/* 5-Spin Rare+ Pity Meter (Clean Hairline Bar) */}
             <div
@@ -668,10 +711,10 @@ export const LuckyWheelDrawer: React.FC<LuckyWheelDrawerProps> = ({
                     data-testid="wheel-equip-skin"
                     onClick={() => onEquipSkin(wonSkin.id)}
                     disabled={isWonSkinEquipped}
-                    className="w-full min-h-[42px] rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-65 disabled:cursor-default transition-transform active:scale-95"
+                    className="chamfer-sm w-full min-h-[42px] font-display font-bold uppercase tracking-wider text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-65 disabled:cursor-default transition-transform active:scale-95"
                     style={{
                       backgroundColor: isWonSkinEquipped ? surface : orbCore,
-                      color: isWonSkinEquipped ? muted : '#FFFFFF',
+                      color: isWonSkinEquipped ? muted : chrome.ctaInk,
                       border: isWonSkinEquipped ? `1px solid ${surfaceBorder}` : 'none',
                     }}
                   >

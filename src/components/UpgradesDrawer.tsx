@@ -7,6 +7,7 @@ import {
   UpgradeId,
 } from '../game/rules';
 import { GameSkin } from '../game/skins';
+import { getContrastInk, getUiChrome } from './uiTheme';
 
 interface UpgradesDrawerProps {
   profile: PlayerProfile;
@@ -22,16 +23,22 @@ export const UpgradesDrawer: React.FC<UpgradesDrawerProps> = ({
   onClose,
 }) => {
   const { ink, muted, surface, surfaceBorder, orbCore, sweetSpot, prismGate } = skin.palette;
+  const chrome = getUiChrome(skin);
   const rank = getRankFromXp(profile.xp);
   const pilotBonuses = getPilotMasteryBonuses(rank.level);
   const unlockedPerksCount = pilotBonuses.unlockedPerks.length;
   const nextPerk = pilotBonuses.nextPerk;
+  const installedTiers = UPGRADE_CATALOG.reduce(
+    (sum, u) => sum + (profile.upgrades[u.id] ?? 0),
+    0
+  );
+  const totalTiers = UPGRADE_CATALOG.reduce((sum, u) => sum + u.maxLevel, 0);
 
   return (
     <div
       className="fixed inset-0 z-40 flex items-end sm:items-center justify-center p-0 sm:p-6"
       style={{
-        backgroundColor: skin.isDark ? 'rgba(8, 10, 16, 0.74)' : 'rgba(24, 24, 27, 0.36)',
+        backgroundColor: chrome.backdropScrim,
       }}
       role="dialog"
       aria-modal="true"
@@ -41,14 +48,12 @@ export const UpgradesDrawer: React.FC<UpgradesDrawerProps> = ({
       }}
     >
       <div
-        className="animate-modal-enter w-full max-w-lg max-h-[86vh] rounded-t-3xl sm:rounded-3xl border shadow-2xl flex flex-col overflow-hidden"
+        className="animate-modal-enter w-full max-w-lg max-h-[86vh] rounded-t-xl sm:rounded-xl border shadow-2xl flex flex-col overflow-hidden"
         style={{
           backgroundColor: surface,
           borderColor: surfaceBorder,
           color: ink,
-          boxShadow: skin.isDark
-            ? '0 24px 60px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.09)'
-            : '0 20px 54px rgba(24, 24, 27, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.96)',
+          boxShadow: chrome.panelShadow,
         }}
       >
         {/* Header */}
@@ -57,9 +62,9 @@ export const UpgradesDrawer: React.FC<UpgradesDrawerProps> = ({
           style={{ borderColor: surfaceBorder }}
         >
           <div>
-            <h2 className="font-display font-extrabold text-xl">Workshop & Pilot Rank</h2>
+            <h2 className="font-display font-extrabold text-xl">Workshop &amp; Pilot Rank</h2>
             <p className="text-xs font-medium mt-0.5 tabular-nums" style={{ color: muted }}>
-              Permanent gear upgrades ·{' '}
+              {installedTiers}/{totalTiers} Tiers (Standard + Masterwork) ·{' '}
               <span className="font-mono-num font-bold" style={{ color: ink }} data-testid="upgrades-shards">
                 {profile.shards.toLocaleString()} Shards
               </span>
@@ -89,14 +94,14 @@ export const UpgradesDrawer: React.FC<UpgradesDrawerProps> = ({
             <div className="flex items-baseline justify-between gap-2">
               <div>
                 <span className="text-[11px] font-bold uppercase tracking-[0.12em]" style={{ color: muted }}>
-                  Pilot Rank
+                  Pilot Rank (Lv.1–100)
                 </span>
                 <h3 className="font-display font-extrabold text-lg">
                   Lv. {rank.level} · {rank.title}
                 </h3>
               </div>
               <span className="font-mono-num text-xs font-semibold" style={{ color: muted }}>
-                {rank.xpIntoLevel} / {rank.xpForNextLevel} XP
+                {rank.xpIntoLevel.toLocaleString()} / {rank.xpForNextLevel.toLocaleString()} XP
               </span>
             </div>
 
@@ -119,40 +124,50 @@ export const UpgradesDrawer: React.FC<UpgradesDrawerProps> = ({
                 <strong style={{ color: prismGate }}>
                   +{Math.round((pilotBonuses.scoreMultiplier - 1) * 100)}% Score Mastery
                 </strong>
-                {unlockedPerksCount > 0 ? ` · ${unlockedPerksCount} Rank Perks` : ' (+2%/Lv)'}
+                {unlockedPerksCount > 0 ? ` · ${unlockedPerksCount}/10 Perks` : ' (+2%/Lv)'}
               </span>
               {nextPerk ? (
                 <span>
                   Next: <strong style={{ color: ink }}>Lv.{nextPerk.unlockLevel} {nextPerk.title}</strong>
                 </span>
               ) : (
-                <span style={{ color: sweetSpot }}>All Perks Active</span>
+                <span style={{ color: sweetSpot }}>All 10 Perks Active</span>
               )}
             </div>
           </div>
 
-          {/* 4 Permanent Workshop Upgrades */}
+          {/* 4 Permanent Workshop Upgrades (Lv.1–4 Standard + Lv.5–8 Masterwork) */}
           <div className="flex flex-col gap-3">
             {UPGRADE_CATALOG.map((u) => {
               const level = profile.upgrades[u.id] ?? 0;
               const isMax = level >= u.maxLevel;
+              const isMasterworkStage = level >= 4;
               const nextCost = isMax ? 0 : u.costs[level];
               const canAfford = !isMax && profile.shards >= nextCost;
 
               return (
                 <div
                   key={u.id}
-                  className="rounded-2xl border p-4 flex items-center justify-between gap-4"
+                  data-testid={`upgrade-card-${u.id}`}
+                  className="rounded-xl border p-4 flex items-center justify-between gap-4"
                   style={{
                     backgroundColor: skin.palette.bgBottom,
-                    borderColor: surfaceBorder,
+                    borderColor: isMasterworkStage && !isMax ? sweetSpot : surfaceBorder,
                   }}
                 >
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between gap-2">
-                      <h4 className="font-display font-bold text-sm">{u.name}</h4>
+                      <div className="flex items-baseline gap-1.5 min-w-0">
+                        <h4 className="font-display font-bold text-sm truncate">{u.name}</h4>
+                        <span
+                          className="text-[10px] font-bold uppercase tracking-wider shrink-0"
+                          style={{ color: isMasterworkStage ? sweetSpot : muted }}
+                        >
+                          {isMax ? 'Mastered' : isMasterworkStage ? 'Masterwork' : `Lv.${level}/${u.maxLevel}`}
+                        </span>
+                      </div>
                       <span
-                        className="font-mono-num text-xs font-bold"
+                        className="font-mono-num text-xs font-bold shrink-0"
                         style={{ color: level > 0 ? sweetSpot : muted }}
                       >
                         {level > 0 ? u.effectLabel(level) : 'Base'}
@@ -162,17 +177,28 @@ export const UpgradesDrawer: React.FC<UpgradesDrawerProps> = ({
                       {u.description}
                     </p>
 
-                    {/* 4-pip level meter */}
-                    <div className="flex items-center gap-1.5 mt-2.5" aria-label={`${u.name} level ${level} of ${u.maxLevel}`}>
-                      {Array.from({ length: u.maxLevel }).map((_, idx) => (
-                        <span
-                          key={idx}
-                          className="h-1.5 flex-1 rounded-full"
-                          style={{
-                            backgroundColor: idx < level ? orbCore : surfaceBorder,
-                          }}
-                        />
-                      ))}
+                    {/* 8-pip level meter: 4 Standard + divider + 4 Masterwork Gold */}
+                    <div
+                      className="flex items-center gap-1 mt-2.5"
+                      aria-label={`${u.name} level ${level} of ${u.maxLevel}`}
+                    >
+                      {Array.from({ length: u.maxLevel }).map((_, idx) => {
+                        const isMasterPip = idx >= 4;
+                        const filled = idx < level;
+                        return (
+                          <span
+                            key={idx}
+                            className={`h-1.5 flex-1 rounded-full ${idx === 4 ? 'ml-1.5' : ''}`}
+                            style={{
+                              backgroundColor: filled
+                                ? isMasterPip
+                                  ? sweetSpot
+                                  : orbCore
+                                : surfaceBorder,
+                            }}
+                          />
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -181,18 +207,26 @@ export const UpgradesDrawer: React.FC<UpgradesDrawerProps> = ({
                     data-testid={`upgrade-${u.id}`}
                     disabled={isMax || !canAfford}
                     onClick={() => onUpgrade(u.id)}
-                    className="min-h-[44px] px-3.5 rounded-xl font-bold text-xs shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-transform active:scale-95 whitespace-nowrap"
+                    className="chamfer-sm min-h-[44px] px-3.5 font-display font-bold text-xs shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-transform active:scale-95 whitespace-nowrap"
                     style={{
                       backgroundColor: isMax
                         ? surface
                         : canAfford
-                          ? orbCore
+                          ? isMasterworkStage
+                            ? sweetSpot
+                            : orbCore
                           : surface,
-                      color: isMax ? muted : canAfford ? '#FFFFFF' : muted,
+                      color: isMax
+                        ? muted
+                        : canAfford
+                          ? isMasterworkStage
+                            ? getContrastInk(sweetSpot)
+                            : chrome.ctaInk
+                          : muted,
                       border: isMax || !canAfford ? `1px solid ${surfaceBorder}` : 'none',
                     }}
                   >
-                    {isMax ? 'Maxed' : `Lv.${level + 1} · ${nextCost}`}
+                    {isMax ? 'Maxed' : `Lv.${level + 1} · ${nextCost.toLocaleString()}`}
                   </button>
                 </div>
               );

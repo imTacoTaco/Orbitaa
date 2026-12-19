@@ -1,6 +1,15 @@
 import { soundEngine } from './audio';
 import { hapticEngine } from './haptics';
-import { CampaignMission, formatMissionGoalLabel, getMissionByIndex } from './missions';
+import {
+  CampaignMission,
+  formatCompactTarget,
+  formatMissionGoalLabel,
+  formatMissionTargetValue,
+  getActiveMissionTarget,
+  getMissionByIndex,
+  MissionDifficultyTier,
+  MissionGoalType,
+} from './missions';
 import { DailyChallengeConfig, getDailyChallenge, getLocalDateKey } from './prng';
 import {
   advanceTutorialStep,
@@ -50,7 +59,16 @@ import {
   WORLD_HALF_WIDTH,
   WorldGeneratorState,
 } from './rules';
-import { BackgroundWorldId, GameSkin, getSkinById, TrailStyleId } from './skins';
+import { computeAltitudePace } from './altitudeAtmosphere';
+import {
+  BackgroundWorld,
+  BackgroundWorldId,
+  GameSkin,
+  getBackgroundWorldById,
+  getSkinById,
+  resolveActiveTheme,
+  TrailStyleId,
+} from './skins';
 import {
   OrbitaThreeRenderer,
   ParticleKind,
@@ -74,9 +92,27 @@ export interface HudSnapshot {
   blitzTimeLeft?: number;
   missionInfo?: {
     index: number;
+    chapter: 1 | 2 | 3 | 4;
+    difficultyTier: MissionDifficultyTier;
+    estimatedDuration: string;
     name: string;
+    goalType: MissionGoalType;
+    activeTarget: number;
     goalLabel: string;
+    hudActionCue: string;
+    howToComplete: string;
+    tacticalNote: string;
+    currentValue: number;
+    oneStarLabel: string;
+    twoStarLabel: string;
+    threeStarLabel: string;
+    oneStarCompact: string;
+    twoStarCompact: string;
+    threeStarCompact: string;
+    oneStarPctPos: number;
+    twoStarPctPos: number;
     progressPct: number;
+    masteryPct: number;
     stars: 0 | 1 | 2 | 3;
     cleared: boolean;
   };
@@ -88,6 +124,7 @@ export interface HudSnapshot {
   zoneName: string;
   zoneAccent: string;
   zoneScoreMultiplier: number;
+  mapSpeedMultiplier: number;
   nextZoneName: string | null;
   nextZoneAltitude: number | null;
   nextZoneProgressPct: number;
@@ -139,6 +176,7 @@ export interface StartRunOptions {
   pilotLevel?: number;
   missionIndex?: number;
   isTutorial?: boolean;
+  startAltitude?: number;
 }
 
 export interface EngineCallbacks {
@@ -197,13 +235,16 @@ export class OrbitaEngine {
   private modalOpen = false;
   private studioOpen = false;
   private needsStaticRedraw = true;
+  private overlayWasDrawn = true;
 
   // Game state
   private phase: GamePhase = 'title';
   private mode: GameMode = 'endless';
   private dailyConfig: DailyChallengeConfig = getDailyChallenge();
   private activeMission: CampaignMission | null = null;
-  private skin: GameSkin = getSkinById('solstice');
+  private orbSkin: GameSkin = getSkinById('solstice');
+  private world: BackgroundWorld = getBackgroundWorldById('atelier');
+  private skin: GameSkin = resolveActiveTheme(this.orbSkin, this.world);
   private trailStyle: TrailStyleId = 'ribbon';
   private backgroundWorldId: BackgroundWorldId = 'atelier';
   private upgradeBonuses: EffectiveUpgradeBonuses = getEffectiveUpgradeBonuses({
@@ -221,6 +262,7 @@ export class OrbitaEngine {
   private doubleShards = false;
   private blitzTimeRemaining = BLITZ_DURATION_SECONDS;
   private missionGoalBannerShown = false;
+  private missionTwoStarBannerShown = false;
 
   // World entities
   private gen: WorldGeneratorState | null = null;
@@ -251,6 +293,7 @@ export class OrbitaEngine {
   // Camera & abyss
   private cameraY = -120;
   private minOrbY = 0;
+  private altitudeOffset = 0;
   private abyssY = 260;
 
   // Run scoring & stats
@@ -276,6 +319,8 @@ export class OrbitaEngine {
   private popupTiltFlip = 1;
   private endPendingTimer = 0;
   private endReason: 'abyss' | 'hazard' | 'timeup' | 'victory' = 'abyss';
+  private reviveUsedThisRun = false;
+  private pendingReviveOffer = false;
   private cursorParallaxX = 0;
   private cursorParallaxY = 0;
   private pulseBorderAlpha = 0;
@@ -310,7 +355,7 @@ export class OrbitaEngine {
     this.overlayCtx = context;
     this.callbacks = callbacks;
 
-    this.threeRenderer = new OrbitaThreeRenderer(webglCanvas, this.skin, this.backgroundWorldId);
+    this.threeRenderer = new OrbitaThreeRenderer(webglCanvas, this.orbSkin, this.backgroundWorldId);
 
     for (let i = 0; i < MAX_PARTICLES; i++) {
       this.particles.push({
@@ -444,17 +489,19 @@ export class OrbitaEngine {
     const safeH = Math.max(400, Math.round(height));
     this.viewWidth = safeW;
     this.viewHeight = safeH;
-    this.dpr = this.threeRenderer.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+    this.dpr = this.threeRenderer.renderProfile.overlayDpr;
 
     this.overlayCanvas.width = Math.round(safeW * this.dpr);
     this.overlayCanvas.height = Math.round(safeH * this.dpr);
+    this.overlayWasDrawn = true;
     this.threeRenderer.resize(safeW, safeH);
     this.needsStaticRedraw = true;
   }
 
   public setSkin(skinId: string): void {
-    this.skin = getSkinById(skinId);
-    this.threeRenderer.setSkin(this.skin);
+    this.orbSkin = getSkinById(skinId);
+    this.skin = resolveActiveTheme(this.orbSkin, this.world);
+    this.threeRenderer.setSkin(this.orbSkin);
     this.needsStaticRedraw = true;
   }
 
@@ -466,6 +513,8 @@ export class OrbitaEngine {
 
   public setBackgroundWorld(worldId: BackgroundWorldId): void {
     this.backgroundWorldId = worldId;
+    this.world = getBackgroundWorldById(worldId);
+    this.skin = resolveActiveTheme(this.orbSkin, this.world);
     this.threeRenderer.setBackgroundWorld(worldId);
     this.needsStaticRedraw = true;
   }
@@ -612,6 +661,41 @@ export class OrbitaEngine {
     return this.phase;
   }
 
+  public reviveCurrentRun(): void {
+    if (this.phase !== 'revive') return;
+    this.reviveUsedThisRun = true;
+    this.pendingReviveOffer = false;
+    this.endPendingTimer = 0;
+    this.phase = 'playing';
+    this.invulnTimer = 1.65;
+    this.tetheredAnchor = null;
+    this.clearInputs();
+
+    // Boost orb cleanly back into safe airspace above the abyss
+    const safeY = Math.min(this.minOrbY + 65, this.abyssY - 135);
+    this.orbX = Math.max(-WORLD_HALF_WIDTH + 90, Math.min(WORLD_HALF_WIDTH - 90, this.orbX));
+    this.orbY = safeY;
+    this.orbVx = 0;
+    this.orbVy = -650;
+    this.trauma = 0.28;
+    this.pulseBorderAlpha = 0.9;
+
+    soundEngine.playRewardChime();
+    hapticEngine.trigger('reward');
+    this.spawnRing(this.orbX, this.orbY, 12, 128, this.skin.palette.prismGate, 4, 0.5);
+    this.spawnParticles(this.orbX, this.orbY, 24, this.skin.palette.sweetSpot, 90, 280, 5);
+    this.spawnPopup(this.orbX, this.orbY - 36, 'REVIVED!', '', this.skin.palette.prismGate);
+
+    this.lastTimestamp = performance.now();
+    this.emitHud(true);
+  }
+
+  public declineRevive(): void {
+    if (this.phase !== 'revive') return;
+    this.pendingReviveOffer = false;
+    this.finalizeGameOver();
+  }
+
   public clearInputs(): void {
     this.inputHeld = false;
     this.startTapBuffered = false;
@@ -660,12 +744,14 @@ export class OrbitaEngine {
 
   public startRun(options: StartRunOptions): void {
     this.mode = options.mode;
-    this.skin = getSkinById(options.skinId);
+    this.orbSkin = getSkinById(options.skinId);
     this.trailStyle = options.trailId;
     this.backgroundWorldId = options.backgroundWorldId;
-    this.threeRenderer.setSkin(this.skin);
-    this.threeRenderer.setTrailStyle(this.trailStyle);
+    this.world = getBackgroundWorldById(options.backgroundWorldId);
+    this.skin = resolveActiveTheme(this.orbSkin, this.world);
     this.threeRenderer.setBackgroundWorld(this.backgroundWorldId);
+    this.threeRenderer.setSkin(this.orbSkin);
+    this.threeRenderer.setTrailStyle(this.trailStyle);
 
     this.bestScoreBeforeRun = options.bestScore;
     this.bestAltitudeBeforeRun = options.bestAltitude;
@@ -674,11 +760,13 @@ export class OrbitaEngine {
     this.upgradeBonuses = getEffectiveUpgradeBonuses(options.upgrades);
     this.pilotLevel = Math.max(1, options.pilotLevel ?? 1);
     this.pilotBonuses = getPilotMasteryBonuses(this.pilotLevel);
-    this.currentZoneIndex = 0;
+    this.altitudeOffset = Math.max(0, Math.floor(options.startAltitude ?? 0));
+    this.currentZoneIndex = getAltitudeZone(this.altitudeOffset).index;
     this.dailyConfig = getDailyChallenge(getLocalDateKey());
     this.activeMission =
       options.mode === 'mission' ? getMissionByIndex(options.missionIndex ?? 0) : null;
     this.missionGoalBannerShown = false;
+    this.missionTwoStarBannerShown = false;
     this.blitzTimeRemaining = BLITZ_DURATION_SECONDS;
 
     this.isTutorial = Boolean(options.isTutorial);
@@ -833,7 +921,7 @@ export class OrbitaEngine {
     this.catchBufferTimer = 0;
     this.hyperDashTimer = 0;
     this.invulnTimer = 0;
-    const baseShields = (options.startWithShield ? 1 : 0) + (this.pilotBonuses.startingFreeShield ? 1 : 0);
+    const baseShields = (options.startWithShield ? 1 : 0) + this.pilotBonuses.startingShieldsCount;
     this.shieldCount = Math.min(2, baseShields);
 
     this.cameraY = -140;
@@ -853,6 +941,8 @@ export class OrbitaEngine {
     this.hitstopTimer = 0;
     this.trauma = 0;
     this.endPendingTimer = 0;
+    this.reviveUsedThisRun = false;
+    this.pendingReviveOffer = false;
     this.tetherFlex = 0;
     this.wasInSweetSpot = false;
     this.trail.length = 0;
@@ -1123,6 +1213,10 @@ export class OrbitaEngine {
         return this.perfectSnaps;
       case 'prisms':
         return this.prismGatesPassed;
+      case 'combo':
+        return this.maxCombo;
+      case 'shards':
+        return this.shardsRun;
       case 'score':
         return Math.round(this.score + altitude);
     }
@@ -1239,10 +1333,14 @@ export class OrbitaEngine {
           ? 1.12
           : 1;
 
+    const liveAltitude = this.getLiveAltitude();
+    const altitudePace = this.isTutorial ? 1 : computeAltitudePace(liveAltitude).mapSpeedMultiplier;
+
     const warpMult = isWarp && !forcedExpire ? WARP_SPEED_MULTIPLIER : 1;
     const rawSpeed =
       BASE_LAUNCH_SPEED *
       speedMult *
+      altitudePace *
       warpMult *
       this.pilotBonuses.launchSpeedMultiplier *
       (isPerfect ? PERFECT_SPEED_MULTIPLIER : forcedExpire ? 0.88 : 1.0);
@@ -1319,8 +1417,8 @@ export class OrbitaEngine {
             this.spawnPopup(
               this.orbX,
               this.orbY - 56,
-              'FLOW SHIELD +1',
-              `${flowGoal} Perfects Earned`,
+              '+1 SHIELD',
+              '',
               this.skin.palette.prismGate
             );
           }
@@ -1337,17 +1435,16 @@ export class OrbitaEngine {
         this.spawnPopup(
           this.orbX,
           this.orbY - 58,
-          'SOLAR FEVER!',
-          '1.5× Score + Magnet',
+          'FEVER!',
+          '1.5×',
           this.skin.palette.sweetSpot,
           {
-            kicker: 'IGNITION',
             gradientStart: '#FFF7AE',
             gradientEnd: '#F97316',
             glowColor: '#F59E0B',
-            scale: 1.38,
+            scale: 1.32,
             isComboCallout: true,
-            maxLife: 1.35,
+            maxLife: 1.2,
           }
         );
       } else {
@@ -1366,11 +1463,10 @@ export class OrbitaEngine {
       this.spawnPopup(
         this.orbX,
         this.orbY - 22,
-        isWarp ? `WARP ${this.combo}×` : `${this.combo}× COMBO`,
+        isWarp ? `WARP ${this.combo}×` : `${this.combo}×`,
         `+${scaledPoints.toLocaleString()}`,
         isWarp ? this.skin.palette.anchorWarp : comboTier.gradientEnd,
         {
-          kicker: comboTier.headline,
           gradientStart: isWarp ? '#E0F2FE' : comboTier.gradientStart,
           gradientEnd: isWarp ? this.skin.palette.anchorWarp : comboTier.gradientEnd,
           glowColor: isWarp ? this.skin.palette.anchorWarp : comboTier.glowColor,
@@ -1419,10 +1515,25 @@ export class OrbitaEngine {
       this.spawnPopup(
         this.orbX,
         this.orbY - 48,
-        'GOAL CLEARED!',
-        'Push for 3★ Mastery',
+        '★ CLEAR',
+        `★★ ${formatCompactTarget(this.activeMission.goalType, this.activeMission.twoStarTarget)}`,
         this.skin.palette.prismGate
       );
+    }
+
+    if (stars >= 2 && !this.missionTwoStarBannerShown) {
+      this.missionTwoStarBannerShown = true;
+      if (stars < 3) {
+        soundEngine.playRewardChime();
+        hapticEngine.trigger('reward');
+        this.spawnPopup(
+          this.orbX,
+          this.orbY - 56,
+          '★★',
+          `★★★ ${formatCompactTarget(this.activeMission.goalType, this.activeMission.threeStarTarget)}`,
+          this.skin.palette.sweetSpot
+        );
+      }
     }
 
     if (stars === 3) {
@@ -1506,8 +1617,8 @@ export class OrbitaEngine {
       this.spawnPopup(
         this.orbX,
         this.orbY - 24,
-        'SHIELD SAVE',
-        'Keep climbing',
+        'SHIELD!',
+        '',
         this.skin.palette.prismGate
       );
       this.emitHud(true);
@@ -1515,7 +1626,15 @@ export class OrbitaEngine {
     }
 
     this.endReason = reason;
-    this.endPendingTimer = reason === 'victory' || reason === 'timeup' ? 0.55 : 0.48;
+    const liveAlt = this.getLiveAltitude();
+    const eligibleForRevive =
+      (reason === 'abyss' || reason === 'hazard') &&
+      !this.isTutorial &&
+      !this.reviveUsedThisRun &&
+      (liveAlt >= 35 || this.score >= 120 || this.mode === 'mission');
+    this.pendingReviveOffer = eligibleForRevive;
+    this.endPendingTimer =
+      reason === 'victory' || reason === 'timeup' ? 0.55 : eligibleForRevive ? 0.36 : 0.48;
     this.tetheredAnchor = null;
     this.clearInputs();
 
@@ -1545,8 +1664,10 @@ export class OrbitaEngine {
     let missionStars: 0 | 1 | 2 | 3 = 0;
     let missionCleared = false;
     let missionGoalLabel: string | undefined;
+    let missionMetric: number | undefined;
     if (this.mode === 'mission' && this.activeMission) {
       const metric = this.getCurrentMissionMetric();
+      missionMetric = metric;
       missionStars = calculateMissionStars(this.activeMission, metric);
       missionCleared = missionStars >= 1;
       missionGoalLabel = formatMissionGoalLabel(this.activeMission, metric);
@@ -1586,6 +1707,7 @@ export class OrbitaEngine {
       missionCleared,
       missionStars,
       missionGoalLabel,
+      missionMetric,
       snapHistory: this.snapHistory.slice(0, 14),
       endReason: missionCleared ? 'victory' : this.endReason,
     };
@@ -1605,7 +1727,7 @@ export class OrbitaEngine {
 
     this.updateVisualPools(dt);
 
-    if (this.phase === 'paused' || this.phase === 'gameover') {
+    if (this.phase === 'paused' || this.phase === 'revive' || this.phase === 'gameover') {
       return;
     }
 
@@ -1623,7 +1745,13 @@ export class OrbitaEngine {
     if (this.endPendingTimer > 0) {
       this.endPendingTimer -= dt;
       if (this.endPendingTimer <= 0) {
-        this.finalizeGameOver();
+        if (this.pendingReviveOffer) {
+          this.phase = 'revive';
+          this.needsStaticRedraw = true;
+          this.emitHud(true);
+        } else {
+          this.finalizeGameOver();
+        }
       }
       return;
     }
@@ -1684,7 +1812,7 @@ export class OrbitaEngine {
     const prevOrbX = this.orbX;
     const prevOrbY = this.orbY;
 
-    const liveAltitude = Math.max(0, Math.round(-this.minOrbY / 10));
+    const liveAltitude = this.getLiveAltitude();
     const liveDiff = getDifficultyAtAltitude(liveAltitude, {
       daily: this.mode === 'daily' ? this.dailyConfig : undefined,
       mission: this.activeMission ?? undefined,
@@ -1692,6 +1820,7 @@ export class OrbitaEngine {
       upgradeBonuses: this.upgradeBonuses,
       pilotLevel: this.pilotLevel,
     });
+    const livePace = computeAltitudePace(liveAltitude);
 
     if (this.tetheredAnchor) {
       const a = this.tetheredAnchor;
@@ -1729,11 +1858,12 @@ export class OrbitaEngine {
         }
       }
     } else {
-      const gravity = this.hyperDashTimer > 0 ? 110 : 390;
+      const gravityScale = this.isTutorial ? 1 : liveDiff.gravityScale;
+      const gravity = (this.hyperDashTimer > 0 ? 110 : 390) * gravityScale;
       this.orbVy += gravity * dt;
 
       if (this.hyperDashTimer > 0) {
-        this.orbVy = Math.min(this.orbVy, -HYPER_DASH_SPEED * 0.65);
+        this.orbVy = Math.min(this.orbVy, -HYPER_DASH_SPEED * 0.65 * liveDiff.mapSpeedMultiplier);
       }
 
       // Unbreakable physics guard: clamp velocity & prevent NaN
@@ -1782,7 +1912,7 @@ export class OrbitaEngine {
 
     if (this.hasLaunchedOnce && this.orbY < this.minOrbY) {
       this.minOrbY = this.orbY;
-      const currentAlt = Math.max(0, Math.round(-this.minOrbY / 10));
+      const currentAlt = this.getLiveAltitude();
 
       // Live Altitude Zone escalation callout when crossing into a tougher atmosphere tier
       const reachedZone = getAltitudeZone(currentAlt);
@@ -1796,17 +1926,16 @@ export class OrbitaEngine {
         this.spawnPopup(
           0,
           this.orbY - 56,
-          `ZONE ${reachedZone.index + 1} · ${reachedZone.name.toUpperCase()}`,
-          `${reachedZone.scoreMultiplier}× Score · ${reachedZone.tagline}`,
+          reachedZone.name.toUpperCase(),
+          `${reachedZone.scoreMultiplier}×`,
           reachedZone.accent,
           {
-            kicker: 'ALTITUDE ESCALATION',
             gradientStart: '#FFFFFF',
             gradientEnd: reachedZone.accent,
             glowColor: reachedZone.accent,
-            scale: 1.28,
+            scale: 1.2,
             isComboCallout: true,
-            maxLife: 1.65,
+            maxLife: 1.3,
           }
         );
       }
@@ -1824,7 +1953,7 @@ export class OrbitaEngine {
         this.spawnPopup(
           this.orbX,
           this.orbY - 40,
-          'NEW HEIGHT RECORD!',
+          'NEW BEST!',
           `${currentAlt}m`,
           this.skin.palette.sweetSpot
         );
@@ -1833,7 +1962,8 @@ export class OrbitaEngine {
     }
 
     const targetCameraY = Math.min(this.minOrbY - 125, this.orbY - 95);
-    this.cameraY += (targetCameraY - this.cameraY) * Math.min(1, dt * 6.5);
+    const camFollowRate = 6.5 * (this.isTutorial ? 1 : livePace.cameraFollowMultiplier);
+    this.cameraY += (targetCameraY - this.cameraY) * Math.min(1, dt * camFollowRate);
 
     if (this.hasLaunchedOnce && !this.isTutorial) {
       // Abyss accelerates noticeably at higher altitudes and tightens the safety margin
@@ -1905,15 +2035,14 @@ export class OrbitaEngine {
           this.spawnPopup(
             shard.x,
             shard.y - 20,
-            `CROWN ${this.combo}×`,
+            `${this.combo}×`,
             '+180',
             crownTier.gradientEnd,
             {
-              kicker: crownTier.headline,
               gradientStart: crownTier.gradientStart,
               gradientEnd: crownTier.gradientEnd,
               glowColor: crownTier.glowColor,
-              scale: Math.max(1.18, crownTier.scale),
+              scale: Math.max(1.2, crownTier.scale),
               isComboCallout: true,
             }
           );
@@ -1966,15 +2095,14 @@ export class OrbitaEngine {
         this.spawnPopup(
           gate.x,
           gate.y - 24,
-          this.combo >= 3 ? `HYPER DASH ${this.combo}×` : 'HYPER DASH',
+          this.combo >= 3 ? `DASH ${this.combo}×` : 'DASH!',
           `+${bonus.toLocaleString()}`,
           this.skin.palette.prismGate,
           {
-            kicker: 'PRISM BOOST',
             gradientStart: '#E0F2FE',
             gradientEnd: this.skin.palette.prismGate,
             glowColor: this.skin.palette.prismGate,
-            scale: Math.max(1.22, gateTier.scale * 0.95),
+            scale: Math.max(1.18, gateTier.scale * 0.92),
             isComboCallout: true,
           }
         );
@@ -2012,7 +2140,7 @@ export class OrbitaEngine {
           this.spawnPopup(
             this.orbX,
             this.orbY - 24,
-            'CLOSE CALL',
+            'CLOSE!',
             `+${NEAR_MISS_BONUS}`,
             this.skin.palette.sweetSpot
           );
@@ -2110,7 +2238,7 @@ export class OrbitaEngine {
   }
 
   private emitHud(force = false): void {
-    const altitude = Math.max(0, Math.round(-this.minOrbY / 10));
+    const altitude = this.getLiveAltitude();
     const displayScore = Math.round(this.score + altitude);
     const feverActive = isFeverActive(this.combo);
     const dailyStars =
@@ -2122,14 +2250,37 @@ export class OrbitaEngine {
     let missionInfo: HudSnapshot['missionInfo'];
     let missionKey = '';
     if (this.mode === 'mission' && this.activeMission) {
+      const m = this.activeMission;
       const metric = this.getCurrentMissionMetric();
-      const stars = calculateMissionStars(this.activeMission, metric);
-      const progressPct = Math.min(100, Math.round((metric / this.activeMission.goalTarget) * 100));
+      const stars = calculateMissionStars(m, metric);
+      const progressPct = Math.min(100, Math.round((metric / Math.max(1, m.goalTarget)) * 100));
+      const masteryPct = Math.min(100, Math.round((metric / Math.max(1, m.threeStarTarget)) * 100));
+      const oneStarPctPos = Math.round((m.goalTarget / Math.max(1, m.threeStarTarget)) * 100);
+      const twoStarPctPos = Math.round((m.twoStarTarget / Math.max(1, m.threeStarTarget)) * 100);
+      const activeTarget = getActiveMissionTarget(m, metric);
       missionInfo = {
-        index: this.activeMission.index,
-        name: this.activeMission.name,
-        goalLabel: formatMissionGoalLabel(this.activeMission, metric),
+        index: m.index,
+        chapter: m.chapter,
+        difficultyTier: m.difficultyTier,
+        estimatedDuration: m.estimatedDuration,
+        name: m.name,
+        goalType: m.goalType,
+        activeTarget,
+        goalLabel: formatMissionGoalLabel(m, metric),
+        hudActionCue: m.hudActionCue,
+        howToComplete: m.howToComplete,
+        tacticalNote: m.tacticalNote,
+        currentValue: metric,
+        oneStarLabel: formatMissionTargetValue(m.goalType, m.goalTarget),
+        twoStarLabel: formatMissionTargetValue(m.goalType, m.twoStarTarget),
+        threeStarLabel: formatMissionTargetValue(m.goalType, m.threeStarTarget),
+        oneStarCompact: formatCompactTarget(m.goalType, m.goalTarget),
+        twoStarCompact: formatCompactTarget(m.goalType, m.twoStarTarget),
+        threeStarCompact: formatCompactTarget(m.goalType, m.threeStarTarget),
+        oneStarPctPos,
+        twoStarPctPos,
         progressPct,
+        masteryPct,
         stars,
         cleared: stars >= 1,
       };
@@ -2138,7 +2289,8 @@ export class OrbitaEngine {
 
     const zone = getAltitudeZone(altitude);
     const nextZone = getNextAltitudeZone(altitude);
-    const nextZoneProgressPct = nextZone
+    const livePace = this.isTutorial ? 1 : computeAltitudePace(altitude).mapSpeedMultiplier;
+    const rawNextZonePct = nextZone
       ? Math.max(
           0,
           Math.min(
@@ -2147,13 +2299,15 @@ export class OrbitaEngine {
           )
         )
       : 100;
+    const nextZoneProgressPct = rawNextZonePct >= 100 ? 100 : Math.floor(rawNextZonePct / 2) * 2;
     const flowGoal = this.pilotBonuses.flowShieldGoal;
 
     const tutorialKey = this.isTutorial
       ? `${this.tutorialStep ?? ''}:${this.tutorialFrozen ? 1 : 0}`
       : '';
 
-    const key = `${this.phase}|${this.mode}|${displayScore}|${this.combo}|${feverActive ? 1 : 0}|${altitude}|${this.shardsRun}|${this.shieldCount}|${this.hyperDashTimer > 0 ? 1 : 0}|${dailyStars}|${isFirstOrbit ? 1 : 0}|${blitzTenths}|${missionKey}|${this.flowShieldCounter}|${flowGoal}|${zone.index}|${nextZoneProgressPct}|${tutorialKey}`;
+    const paceKey = Math.round(livePace * 20);
+    const key = `${this.phase}|${this.mode}|${displayScore}|${this.combo}|${feverActive ? 1 : 0}|${altitude}|${this.shardsRun}|${this.shieldCount}|${this.hyperDashTimer > 0 ? 1 : 0}|${dailyStars}|${isFirstOrbit ? 1 : 0}|${blitzTenths}|${missionKey}|${this.flowShieldCounter}|${flowGoal}|${zone.index}|${paceKey}|${nextZoneProgressPct}|${tutorialKey}`;
     if (!force && key === this.lastHudKey) return;
     this.lastHudKey = key;
 
@@ -2187,12 +2341,17 @@ export class OrbitaEngine {
       zoneName: zone.name,
       zoneAccent: zone.accent,
       zoneScoreMultiplier: zone.scoreMultiplier,
+      mapSpeedMultiplier: livePace,
       nextZoneName: nextZone?.name ?? null,
       nextZoneAltitude: nextZone?.minAltitude ?? null,
       nextZoneProgressPct,
       tutorialStep: this.isTutorial ? this.tutorialStep : null,
       tutorialFrozen: this.isTutorial ? this.tutorialFrozen : false,
     });
+  }
+
+  private getLiveAltitude(): number {
+    return Math.max(0, Math.round(-this.minOrbY / 10)) + this.altitudeOffset;
   }
 
   private render(dt: number): void {
@@ -2217,6 +2376,9 @@ export class OrbitaEngine {
           SWEET_SPOT_FORGIVENESS_RAD
         )
     );
+
+    const renderAltitude = this.phase === 'title' ? 0 : this.getLiveAltitude();
+    const renderPace = this.isTutorial ? 1 : computeAltitudePace(renderAltitude).mapSpeedMultiplier;
 
     this.threeRenderer.renderFrame({
       elapsedTime: this.elapsedTime,
@@ -2247,6 +2409,8 @@ export class OrbitaEngine {
       tetherFlex: this.tetherFlex,
       orbitAngle: this.orbitAngle,
       abyssY: this.abyssY,
+      altitude: renderAltitude,
+      mapSpeedMultiplier: renderPace,
       bestAltitude: this.bestAltitudeBeforeRun,
       anchors: this.anchors,
       shards: this.shards,
@@ -2265,6 +2429,29 @@ export class OrbitaEngine {
     const w = this.viewWidth;
     const h = this.viewHeight;
     const pal = this.skin.palette;
+
+    // Skip 2D canvas clear + GPU upload on completely idle frames (e.g. Title screen)
+    let hasActivePopups = false;
+    for (let i = 0; i < MAX_POPUPS; i++) {
+      if (this.popups[i].active) {
+        hasActivePopups = true;
+        break;
+      }
+    }
+    const needsOverlay =
+      this.phase === 'playing' ||
+      hasActivePopups ||
+      this.pulseBorderAlpha > 0.02 ||
+      feverActive;
+    if (!needsOverlay) {
+      if (this.overlayWasDrawn) {
+        ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+        ctx.clearRect(0, 0, w, h);
+        this.overlayWasDrawn = false;
+      }
+      return;
+    }
+    this.overlayWasDrawn = true;
 
     ctx.save();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -2286,10 +2473,18 @@ export class OrbitaEngine {
           : this.mode === 'blitz'
             ? 1.12
             : 1;
+      const livePace = this.isTutorial
+        ? { mapSpeedMultiplier: 1, gravityScale: 1 }
+        : computeAltitudePace(this.getLiveAltitude());
       const warpMult = anchor.type === 'warp' ? WARP_SPEED_MULTIPLIER : 1;
       const launchSpeed = Math.min(
         MAX_ORB_SPEED,
-        BASE_LAUNCH_SPEED * speedMult * warpMult * (inSweet ? PERFECT_SPEED_MULTIPLIER : 1.0)
+        BASE_LAUNCH_SPEED *
+          speedMult *
+          livePace.mapSpeedMultiplier *
+          warpMult *
+          this.pilotBonuses.launchSpeedMultiplier *
+          (inSweet ? PERFECT_SPEED_MULTIPLIER : 1.0)
       );
       const vel = computeTangentLaunchVelocity(this.orbitAngle, anchor.spinDir, launchSpeed);
       const dots = computeLaunchTrajectoryDots({
@@ -2297,6 +2492,7 @@ export class OrbitaEngine {
         y: this.orbY,
         vx: vel.vx,
         vy: vel.vy,
+        gravity: 390 * livePace.gravityScale,
         steps: inSweet ? 8 : 5,
         stepDt: 0.044,
       });
@@ -2467,7 +2663,7 @@ export class OrbitaEngine {
 
       // Optional top tier kicker (e.g. ON FIRE!, SOLAR FEVER!, SUPERCHARGED!, CELESTIAL MAX!)
       if (pop.kicker) {
-        ctx.font = '800 9.5px "Outfit", "Plus Jakarta Sans", system-ui, sans-serif';
+        ctx.font = '800 9.5px "Oxanium", "DM Sans", system-ui, sans-serif';
         ctx.lineWidth = 3.2;
         ctx.strokeStyle = strokeCol;
         ctx.strokeText(pop.kicker, 0, -17);
@@ -2475,33 +2671,36 @@ export class OrbitaEngine {
         ctx.fillText(pop.kicker, 0, -17);
       }
 
-      // Main vibrant gradient combo headline
-      const fontSize = pop.isComboCallout ? 19 : 15;
-      ctx.font = `800 ${fontSize}px "Outfit", "Plus Jakarta Sans", system-ui, sans-serif`;
+      // Main vibrant gradient combo headline (Oxanium + fast zero-blur halo stroke for iOS 60fps)
+      const fontSize = pop.isComboCallout ? 24 : 16;
+      ctx.font = `800 ${fontSize}px "Oxanium", "DM Sans", system-ui, sans-serif`;
       const grad = ctx.createLinearGradient(0, -fontSize * 0.65, 0, fontSize * 0.65);
       grad.addColorStop(0, pop.gradientStart);
       grad.addColorStop(1, pop.gradientEnd);
 
-      // Subtle vibrant outer halo on high-energy combo callouts
       if (pop.isComboCallout) {
-        ctx.shadowColor = pop.glowColor;
-        ctx.shadowBlur = this.skin.isDark ? 16 : 10;
+        ctx.save();
+        ctx.globalAlpha = alpha * (this.skin.isDark ? 0.34 : 0.22);
+        ctx.lineWidth = 10.5;
+        ctx.strokeStyle = pop.glowColor;
+        ctx.strokeText(pop.text, 0, 0);
+        ctx.restore();
       }
-      ctx.lineWidth = pop.isComboCallout ? 4.8 : 3.5;
+      ctx.lineWidth = pop.isComboCallout ? 5.2 : 3.8;
       ctx.strokeStyle = strokeCol;
       ctx.strokeText(pop.text, 0, 0);
-      ctx.shadowBlur = 0;
       ctx.fillStyle = grad;
       ctx.fillText(pop.text, 0, 0);
 
       // Crisp tabular points subtext
       if (pop.subtext) {
+        const subY = pop.isComboCallout ? 20 : 17;
         ctx.font = '700 12px "JetBrains Mono", monospace';
-        ctx.lineWidth = 3.4;
+        ctx.lineWidth = 3.6;
         ctx.strokeStyle = strokeCol;
-        ctx.strokeText(pop.subtext, 0, 18);
-        ctx.fillStyle = pop.isComboCallout ? (this.skin.isDark ? '#F8FAFC' : '#18181B') : pal.ink;
-        ctx.fillText(pop.subtext, 0, 18);
+        ctx.strokeText(pop.subtext, 0, subY);
+        ctx.fillStyle = pop.isComboCallout ? (this.skin.isDark ? '#F2F8FB' : '#0F172A') : pal.ink;
+        ctx.fillText(pop.subtext, 0, subY);
       }
       ctx.restore();
     }

@@ -52,6 +52,7 @@ interface SkinsDrawerProps {
   onSelectOrUnlockBundle: (bundleId: string) => void;
   onClaimAtelierGrant: () => void;
   onUnlockAtelierPass: () => void;
+  onOpenShop: () => void;
   onClose: () => void;
 }
 
@@ -97,6 +98,7 @@ export const SkinsDrawer: React.FC<SkinsDrawerProps> = ({
   onSelectOrUnlockBundle,
   onClaimAtelierGrant,
   onUnlockAtelierPass,
+  onOpenShop,
   onClose,
 }) => {
   const [tab, setTab] = useState<StudioTab>('sets');
@@ -105,18 +107,18 @@ export const SkinsDrawer: React.FC<SkinsDrawerProps> = ({
   const isDark = activeSkin.isDark;
   const pal = activeSkin.palette;
 
-  const panelBg = isDark ? '#0B0F1A' : '#FCFAF6';
-  const cardBg = isDark ? '#121827' : '#FFFFFF';
-  const subtleBg = isDark ? '#171F33' : '#F4F0E9';
-  const borderCol = isDark ? 'rgba(255,255,255,0.09)' : 'rgba(24,24,27,0.09)';
-  const strongBorder = isDark ? 'rgba(255,255,255,0.16)' : 'rgba(24,24,27,0.16)';
-  const mutedText = isDark ? '#94A3B8' : '#64748B';
-  const goldAccent = isDark ? '#F59E0B' : '#B45309';
-  const unlockAccent = isDark ? '#34D399' : '#059669';
-  const unlockSurface = isDark ? 'rgba(16, 185, 129, 0.11)' : 'rgba(16, 185, 129, 0.07)';
-  const unlockBorder = isDark ? 'rgba(52, 211, 153, 0.44)' : 'rgba(5, 150, 105, 0.36)';
-  const newAccent = isDark ? '#38BDF8' : '#0284C7';
-  const newSurface = isDark ? 'rgba(56, 189, 248, 0.16)' : 'rgba(2, 132, 199, 0.10)';
+  const panelBg = isDark ? '#08131E' : '#F8FAFC';
+  const cardBg = isDark ? '#0D1C2B' : '#FFFFFF';
+  const subtleBg = isDark ? '#13273A' : '#F1F5F9';
+  const borderCol = isDark ? 'rgba(142,224,232,0.15)' : 'rgba(15,23,42,0.10)';
+  const strongBorder = isDark ? 'rgba(142,224,232,0.28)' : 'rgba(15,23,42,0.18)';
+  const mutedText = isDark ? '#86A5B8' : '#64748B';
+  const goldAccent = isDark ? '#FFCA3A' : '#B45309';
+  const unlockAccent = isDark ? '#2EE6B8' : '#059669';
+  const unlockSurface = isDark ? 'rgba(46, 230, 184, 0.11)' : 'rgba(16, 185, 129, 0.07)';
+  const unlockBorder = isDark ? 'rgba(46, 230, 184, 0.44)' : 'rgba(5, 150, 105, 0.36)';
+  const newAccent = isDark ? '#FF5E3A' : '#0284C7';
+  const newSurface = isDark ? 'rgba(255, 94, 58, 0.16)' : 'rgba(2, 132, 199, 0.10)';
 
   const inspectedSkin = activeSkin;
   const inspectedTrail = useMemo(
@@ -384,7 +386,7 @@ export const SkinsDrawer: React.FC<SkinsDrawerProps> = ({
       {/* RIGHT-DOCKED GALLERY ATELIER PANEL (Desktop) / BOTTOM SHEET (Mobile) */}
       <aside
         data-testid="skins-drawer"
-        className="pointer-events-auto relative z-10 isolate w-full lg:w-[540px] xl:w-[580px] h-[68vh] lg:h-full flex flex-col rounded-t-3xl lg:rounded-none border-t lg:border-t-0 lg:border-l shadow-2xl overflow-hidden"
+        className="pointer-events-auto relative z-10 isolate w-full lg:w-[540px] xl:w-[580px] h-[68vh] lg:h-full flex flex-col rounded-t-xl lg:rounded-none border-t lg:border-t-0 lg:border-l shadow-2xl overflow-hidden"
         style={{
           backgroundColor: panelBg,
           borderColor: strongBorder,
@@ -406,22 +408,15 @@ export const SkinsDrawer: React.FC<SkinsDrawerProps> = ({
                 {tabCounts.total > 0 && (
                   <span
                     data-testid="atelier-unlockable-banner"
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold"
-                    style={{
-                      backgroundColor: unlockSurface,
-                      color: unlockAccent,
-                    }}
+                    className="text-[11px] font-bold font-mono-num"
+                    style={{ color: goldAccent }}
                   >
-                    <span
-                      className="w-1.5 h-1.5 rounded-full"
-                      style={{ backgroundColor: unlockAccent }}
-                    />
-                    {tabCounts.total} Ready
+                    · {tabCounts.total} unlockable
                   </span>
                 )}
               </div>
               <p className="text-xs font-medium mt-0.5 truncate" style={{ color: mutedText }}>
-                {ownedCollectionCount}/{totalCollectionCount} collected · tap any item to preview in 3D
+                {ownedCollectionCount}/{totalCollectionCount} collected · select any piece to inspect in 3D
               </p>
             </div>
 
@@ -538,7 +533,7 @@ export const SkinsDrawer: React.FC<SkinsDrawerProps> = ({
             })}
           </div>
 
-          {/* Smooth 4-Chip Gallery Filter (All / New / Ready to Unlock / Owned) */}
+          {/* Minimalist 4-Tab Gallery Filter */}
           {tab !== 'pass' && (
             <div className="flex items-center gap-1.5 mt-2.5">
               {(
@@ -550,36 +545,25 @@ export const SkinsDrawer: React.FC<SkinsDrawerProps> = ({
                 ] as const
               ).map((f) => {
                 const active = quickFilter === f.id;
-                const isReadyChip = f.id === 'ready';
                 return (
                   <button
                     key={f.id}
                     type="button"
                     data-testid={`atelier-filter-${f.id}`}
                     onClick={() => setQuickFilter(f.id)}
-                    className="px-3 py-1 rounded-full text-[11px] font-bold border transition-all cursor-pointer whitespace-nowrap"
+                    className="px-3 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer whitespace-nowrap"
                     style={{
                       backgroundColor: active
-                        ? isReadyChip
-                          ? unlockAccent
-                          : isDark
-                            ? '#F8FAFC'
-                            : '#18181B'
+                        ? isDark
+                          ? '#F8FAFC'
+                          : '#1C1917'
                         : 'transparent',
-                      borderColor: active
-                        ? 'transparent'
-                        : isReadyChip && tabCounts.total > 0
-                          ? unlockBorder
-                          : borderCol,
+                      borderColor: active ? 'transparent' : borderCol,
                       color: active
-                        ? isReadyChip
-                          ? '#FFFFFF'
-                          : isDark
-                            ? '#0B0F1A'
-                            : '#FFFFFF'
-                        : isReadyChip && tabCounts.total > 0
-                          ? unlockAccent
-                          : mutedText,
+                        ? isDark
+                          ? '#0B0F1A'
+                          : '#FFFFFF'
+                        : mutedText,
                     }}
                   >
                     {f.label}
@@ -670,47 +654,34 @@ export const SkinsDrawer: React.FC<SkinsDrawerProps> = ({
                       onClick={() => onPreviewBundle(isPreviewingBundle ? null : bundle)}
                       className="rounded-2xl border p-4 transition-all duration-200 hover:-translate-y-0.5 cursor-pointer"
                       style={{
-                        backgroundColor: canUnlockNow ? unlockSurface : cardBg,
+                        backgroundColor: cardBg,
                         borderColor: isPreviewingBundle
                           ? rColor
-                          : canUnlockNow
-                            ? unlockBorder
-                            : isFullyEquipped
-                              ? pal.sweetSpot
-                              : borderCol,
+                          : isFullyEquipped
+                            ? goldAccent
+                            : borderCol,
                         boxShadow: isPreviewingBundle ? `0 0 0 1px ${rColor}` : 'none',
                       }}
                     >
                       <div className="flex items-center gap-3.5">
-                        <OrbPreviewGraphic skin={bundleSkin} size={56} className="shrink-0" />
+                        <OrbPreviewGraphic
+                          skin={bundleSkin}
+                          size={56}
+                          surfaceTone={isDark ? 'dark' : 'light'}
+                          className="shrink-0"
+                        />
 
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-display text-base font-extrabold tracking-tight truncate">
                               {bundle.name}
                             </span>
-                            <div className="flex items-center gap-1.5 shrink-0">
+                            <div className="flex items-center gap-2 shrink-0 text-[10px] font-bold uppercase tracking-[0.12em]">
                               {bundle.isNew && (
-                                <span
-                                  className="px-1.5 py-0.5 rounded-md text-[9px] font-extrabold uppercase tracking-wider"
-                                  style={{ backgroundColor: newSurface, color: newAccent }}
-                                >
-                                  NEW
-                                </span>
+                                <span style={{ color: newAccent }}>New</span>
                               )}
-                              {canUnlockNow && (
-                                <span
-                                  className="px-1.5 py-0.5 rounded-md text-[9px] font-extrabold uppercase tracking-wider"
-                                  style={{ backgroundColor: unlockSurface, color: unlockAccent }}
-                                >
-                                  Ready
-                                </span>
-                              )}
-                              {!pricing.allOwned && !canUnlockNow && (
-                                <span
-                                  className="text-[10px] font-extrabold font-mono-num"
-                                  style={{ color: goldAccent }}
-                                >
+                              {!pricing.allOwned && (
+                                <span className="font-mono-num" style={{ color: goldAccent }}>
                                   -{pricing.savingsPct}%
                                 </span>
                               )}
@@ -820,52 +791,33 @@ export const SkinsDrawer: React.FC<SkinsDrawerProps> = ({
                       <div
                         key={skin.id}
                         data-testid={`skin-card-${skin.id}`}
-                        onMouseEnter={() => onPreviewSkin(skin.id)}
                         onClick={() => onPreviewSkin(skin.id)}
                         className="relative rounded-2xl border p-3.5 transition-all duration-200 hover:-translate-y-0.5 cursor-pointer flex flex-col justify-between gap-3"
                         style={{
-                          backgroundColor: canUnlockNow ? unlockSurface : cardBg,
+                          backgroundColor: cardBg,
                           borderColor: isPreviewing
                             ? rColor
-                            : canUnlockNow
-                              ? unlockBorder
-                              : equipped
-                                ? pal.sweetSpot
-                                : borderCol,
+                            : equipped
+                              ? goldAccent
+                              : borderCol,
                           boxShadow: isPreviewing ? `0 0 0 1px ${rColor}` : 'none',
                         }}
                       >
-                        {/* Top clean corner indicator: NEW or READY */}
-                        {(skin.isNew || canUnlockNow) && (
-                          <div className="absolute top-2.5 right-2.5 flex items-center gap-1">
-                            {skin.isNew && (
-                              <span
-                                className="px-1.5 py-0.5 rounded-md text-[9px] font-extrabold uppercase tracking-wider"
-                                style={{ backgroundColor: newSurface, color: newAccent }}
-                              >
-                                NEW
-                              </span>
-                            )}
-                            {canUnlockNow && (
-                              <span
-                                className="w-2 h-2 rounded-full"
-                                style={{ backgroundColor: unlockAccent }}
-                                title="Enough Shards to unlock now"
-                              />
-                            )}
-                          </div>
-                        )}
-
                         <div className="flex flex-col items-center text-center pt-1">
-                          <OrbPreviewGraphic skin={skin} size={58} />
+                          <OrbPreviewGraphic
+                            skin={skin}
+                            size={58}
+                            surfaceTone={isDark ? 'dark' : 'light'}
+                          />
                           <div className="font-display text-sm font-extrabold tracking-tight mt-2.5 truncate w-full">
                             {skin.name}
                           </div>
                           <div
                             className="text-[10px] font-bold uppercase tracking-[0.14em] mt-0.5"
-                            style={{ color: canUnlockNow ? unlockAccent : rColor }}
+                            style={{ color: rColor }}
                           >
-                            {canUnlockNow ? 'Ready to Unlock' : RARITY_META[skin.rarity].label}
+                            {RARITY_META[skin.rarity].label}
+                            {skin.isNew ? ' · New' : ''}
                           </div>
                         </div>
 
@@ -963,62 +915,46 @@ export const SkinsDrawer: React.FC<SkinsDrawerProps> = ({
                       <div
                         key={trail.id}
                         data-testid={`trail-card-${trail.id}`}
-                        onMouseEnter={() => onPreviewTrail(trail.id)}
                         onClick={() => onPreviewTrail(trail.id)}
                         className="relative rounded-2xl border p-3.5 transition-all duration-200 hover:-translate-y-0.5 cursor-pointer flex flex-col justify-between gap-3"
                         style={{
-                          backgroundColor: canUnlockNow ? unlockSurface : cardBg,
+                          backgroundColor: cardBg,
                           borderColor: isPreviewing
                             ? rColor
-                            : canUnlockNow
-                              ? unlockBorder
-                              : equipped
-                                ? pal.sweetSpot
-                                : borderCol,
+                            : equipped
+                              ? goldAccent
+                              : borderCol,
                           boxShadow: isPreviewing ? `0 0 0 1px ${rColor}` : 'none',
                         }}
                       >
                         <div>
                           {/* Smooth Live Gradient Stream Swatch */}
                           <div
-                            className="h-9 rounded-xl border relative overflow-hidden flex items-center justify-end px-2.5"
+                            className="h-9 rounded-xl border relative overflow-hidden"
                             style={{
                               background: `linear-gradient(90deg, ${trail.previewColors[0]}22 0%, ${trail.previewColors[0]} 35%, ${trail.previewColors[1]} 70%, ${trail.previewColors[2]} 100%)`,
                               borderColor: borderCol,
                             }}
-                          >
-                            {trail.isNew && (
-                              <span
-                                className="px-1.5 py-0.5 rounded-md text-[9px] font-extrabold uppercase tracking-wider"
-                                style={{
-                                  backgroundColor: isDark
-                                    ? 'rgba(11,15,26,0.86)'
-                                    : 'rgba(255,255,255,0.92)',
-                                  color: newAccent,
-                                }}
-                              >
-                                NEW
-                              </span>
-                            )}
-                          </div>
+                          />
 
                           <div className="flex items-center justify-between gap-1.5 mt-2.5">
                             <span className="font-display text-sm font-extrabold truncate">
                               {trail.name}
                             </span>
-                            {canUnlockNow && (
+                            {trail.isNew && (
                               <span
-                                className="w-2 h-2 rounded-full shrink-0"
-                                style={{ backgroundColor: unlockAccent }}
-                                title="Ready to unlock"
-                              />
+                                className="text-[9px] font-bold uppercase tracking-[0.12em] shrink-0"
+                                style={{ color: newAccent }}
+                              >
+                                New
+                              </span>
                             )}
                           </div>
                           <p
                             className="text-[11px] leading-snug mt-0.5 line-clamp-1"
-                            style={{ color: canUnlockNow ? unlockAccent : mutedText }}
+                            style={{ color: mutedText }}
                           >
-                            {canUnlockNow ? 'Ready to unlock now' : trail.tagline}
+                            {trail.tagline}
                           </p>
                         </div>
 
@@ -1093,66 +1029,49 @@ export const SkinsDrawer: React.FC<SkinsDrawerProps> = ({
                       <div
                         key={world.id}
                         data-testid={`world-card-${world.id}`}
-                        onMouseEnter={() => onPreviewBackground(world.id)}
                         onClick={() => onPreviewBackground(world.id)}
                         className="relative rounded-2xl border p-3.5 transition-all duration-200 hover:-translate-y-0.5 cursor-pointer flex flex-col justify-between gap-3"
                         style={{
-                          backgroundColor: canUnlockNow ? unlockSurface : cardBg,
+                          backgroundColor: cardBg,
                           borderColor: isPreviewing
                             ? rColor
-                            : canUnlockNow
-                              ? unlockBorder
-                              : equipped
-                                ? pal.sweetSpot
-                                : borderCol,
+                            : equipped
+                              ? goldAccent
+                              : borderCol,
                           boxShadow: isPreviewing ? `0 0 0 1px ${rColor}` : 'none',
                         }}
                       >
                         <div>
                           {/* Crisp True-Palette Horizon Swatch */}
                           <div
-                            className="h-14 rounded-xl border relative overflow-hidden p-2 flex items-start justify-between"
+                            className="h-14 rounded-xl border relative overflow-hidden"
                             style={{
                               background: `linear-gradient(135deg, ${world.previewGradient[0]} 0%, ${world.previewGradient[1]} 100%)`,
                               borderColor: borderCol,
                             }}
                           >
-                            <span
-                              className="w-3.5 h-3.5 rounded-full shadow-sm"
+                            <div
+                              className="absolute inset-x-3 bottom-2.5 h-[2px] rounded-full opacity-75"
                               style={{ backgroundColor: world.accentColor }}
                             />
-                            {world.isNew && (
-                              <span
-                                className="px-1.5 py-0.5 rounded-md text-[9px] font-extrabold uppercase tracking-wider"
-                                style={{
-                                  backgroundColor: isDark
-                                    ? 'rgba(11,15,26,0.86)'
-                                    : 'rgba(255,255,255,0.92)',
-                                  color: newAccent,
-                                }}
-                              >
-                                NEW
-                              </span>
-                            )}
                           </div>
 
                           <div className="flex items-center justify-between gap-1.5 mt-2.5">
                             <span className="font-display text-sm font-extrabold truncate">
                               {world.name}
                             </span>
-                            {canUnlockNow && (
-                              <span
-                                className="w-2 h-2 rounded-full shrink-0"
-                                style={{ backgroundColor: unlockAccent }}
-                                title="Ready to unlock"
-                              />
-                            )}
+                            <span
+                              className="text-[9px] font-bold uppercase tracking-[0.12em] shrink-0"
+                              style={{ color: world.isNew ? newAccent : mutedText }}
+                            >
+                              {world.isNew ? 'New' : world.isDark ? 'Night' : 'Day'}
+                            </span>
                           </div>
                           <p
                             className="text-[11px] leading-snug mt-0.5 line-clamp-1"
-                            style={{ color: canUnlockNow ? unlockAccent : mutedText }}
+                            style={{ color: mutedText }}
                           >
-                            {canUnlockNow ? 'Ready to unlock now' : world.tagline}
+                            {world.tagline}
                           </p>
                         </div>
 
@@ -1329,6 +1248,26 @@ export const SkinsDrawer: React.FC<SkinsDrawerProps> = ({
                   }}
                 >
                   {profile.claimedAtelierGrant ? 'Claimed' : `Claim +${ATELIER_WELCOME_GRANT}`}
+                </button>
+              </div>
+
+              <div
+                className="rounded-2xl border p-4 flex items-center justify-between gap-3"
+                style={{ backgroundColor: cardBg, borderColor: borderCol }}
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-extrabold">ORBITA Store &amp; Founder Pack</div>
+                  <p className="text-[11px] mt-0.5" style={{ color: mutedText }}>
+                    Need Star Shards or want No Ads + Atelier Pass + Instant Revives?
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenShop}
+                  className="shrink-0 px-3.5 py-2 rounded-xl text-xs font-extrabold border transition-transform active:scale-95 cursor-pointer whitespace-nowrap"
+                  style={{ borderColor: goldAccent, color: goldAccent }}
+                >
+                  Open Store
                 </button>
               </div>
             </div>

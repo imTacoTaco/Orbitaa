@@ -5,15 +5,27 @@ import { LeaderboardDrawer } from './components/LeaderboardDrawer';
 import { LuckyWheelDrawer } from './components/LuckyWheelDrawer';
 import { MissionsDrawer } from './components/MissionsDrawer';
 import { ProgressionDrawer } from './components/ProgressionDrawer';
+import { RewardedAdOverlay } from './components/RewardedAdOverlay';
 import { RewardsDrawer } from './components/RewardsDrawer';
+import { ShopDrawer } from './components/ShopDrawer';
 import { SkinsDrawer } from './components/SkinsDrawer';
-import { GameOverModal, PauseModal } from './components/StatusModals';
+import { GameOverModal, PauseModal, ReviveOfferModal } from './components/StatusModals';
 import { TitleOverlay } from './components/TitleOverlay';
 import { UpgradesDrawer } from './components/UpgradesDrawer';
 import { soundEngine } from './game/audio';
 import { HudSnapshot, OrbitaEngine } from './game/engine';
 import { hapticEngine } from './game/haptics';
 import { CAMPAIGN_MISSIONS } from './game/missions';
+import {
+  applyRewardedDailyShardDrop,
+  applyRewardedDoubleRunShards,
+  applyStorePurchase,
+  claimSeasonOdysseyPremiumTier,
+  normalizeMonetizationState,
+  recordRewardedWheelSpinUsed,
+  restoreStorePurchases,
+  RewardedAdPlacementId,
+} from './game/monetization';
 import { getDailyChallenge, getLocalDateKey } from './game/prng';
 import {
   activateFreePerk,
@@ -22,10 +34,15 @@ import {
   applyRunToProfile,
   claimAtelierWelcomeGrant,
   claimDailyChest,
+  claimDailyMasteryBonus,
   claimDailyQuest,
   claimLoginReward,
   claimMasteryTrophy,
   claimMilestoneReward,
+  claimSeasonOdysseyTier,
+  claimStarChest,
+  claimWeeklyContract,
+  claimWeeklyGrandCrate,
   completeTutorial,
   computeRunGrowthInsights,
   cycleScreenShakeIntensity,
@@ -47,8 +64,21 @@ import {
   unlockOrEquipTrail,
   UpgradeId,
 } from './game/rules';
-import { BackgroundWorldId, CosmeticBundle, getSkinById, TrailStyleId } from './game/skins';
+import {
+  BackgroundWorldId,
+  CosmeticBundle,
+  getBackgroundWorldById,
+  getSkinById,
+  resolveActiveTheme,
+  TrailStyleId,
+} from './game/skins';
 import { loadPlayerProfile, savePlayerProfile } from './game/storage';
+import {
+  executeNativeRewardedAd,
+  executeRestorePurchases,
+  executeStorePurchase,
+  hasNativeRewardedAdPlugin,
+} from './game/storeBridge';
 
 type ActiveDrawer =
   | 'none'
@@ -58,7 +88,8 @@ type ActiveDrawer =
   | 'missions'
   | 'upgrades'
   | 'progression'
-  | 'wheel';
+  | 'wheel'
+  | 'shop';
 
 export default function App() {
   const engineRef = useRef<OrbitaEngine | null>(null);
@@ -77,6 +108,15 @@ export default function App() {
   const [tutorialBonusAwarded, setTutorialBonusAwarded] = useState(false);
   const [lastMode, setLastMode] = useState<GameMode>('endless');
   const [activeMissionIndex, setActiveMissionIndex] = useState<number>(0);
+  const [shopInitialTab, setShopInitialTab] = useState<'featured' | 'shards'>('featured');
+  const [busyProductId, setBusyProductId] = useState<string | null>(null);
+  const [restoringPurchases, setRestoringPurchases] = useState(false);
+  const [shopStatusMessage, setShopStatusMessage] = useState<string | null>(null);
+  const [doubleShardsClaimedThisRun, setDoubleShardsClaimedThisRun] = useState(false);
+  const [pendingRewardedAd, setPendingRewardedAd] = useState<{
+    placementId: RewardedAdPlacementId;
+    onRewarded: () => void;
+  } | null>(null);
 
   const daily = useMemo(() => getDailyChallenge(getLocalDateKey()), []);
 
@@ -99,6 +139,7 @@ export default function App() {
     zoneName: 'Troposphere',
     zoneAccent: '#0EA5E9',
     zoneScoreMultiplier: 1,
+    mapSpeedMultiplier: 1,
     nextZoneName: 'Stratosphere',
     nextZoneAltitude: 120,
     nextZoneProgressPct: 0,
@@ -119,19 +160,28 @@ export default function App() {
     document.body.dataset.state = hud.phase;
   }, [hud.phase]);
 
-  // Effective skin, 3D trail & 3D background world (supports live preview in ORBITA Atelier & 1-run free trial)
+  // Effective orb, 3D trail & 3D background world (supports live preview in ORBITA Atelier & 1-run free trial)
+  // World strictly owns background & UI light/dark theme; changing Orbs never changes the background.
   const effectiveSkinId =
     previewSkinId ?? profile.perks.trialSkinId ?? profile.equippedSkinId;
-  const activeSkin = useMemo(() => getSkinById(effectiveSkinId), [effectiveSkinId]);
+  const activeOrbSkin = useMemo(() => getSkinById(effectiveSkinId), [effectiveSkinId]);
   const effectiveTrailId: TrailStyleId =
     previewTrailId ?? profile.equippedTrailId;
   const effectiveBackgroundId: BackgroundWorldId =
     previewBackgroundId ?? profile.equippedBackgroundId;
+  const activeWorld = useMemo(
+    () => getBackgroundWorldById(effectiveBackgroundId),
+    [effectiveBackgroundId]
+  );
+  const activeSkin = useMemo(
+    () => resolveActiveTheme(activeOrbSkin, activeWorld),
+    [activeOrbSkin, activeWorld]
+  );
 
-  // Keep body background color aligned with active skin
+  // Keep body background color aligned strictly with the active Background World
   useEffect(() => {
-    document.body.style.backgroundColor = activeSkin.palette.bgBottom;
-  }, [activeSkin]);
+    document.body.style.backgroundColor = activeWorld.theme.bgBottom;
+  }, [activeWorld]);
 
   const blurActiveElement = () => {
     if (document.activeElement instanceof HTMLElement) {
@@ -140,7 +190,15 @@ export default function App() {
   };
 
   const startRun = useCallback(
-    (mode: GameMode, options?: { silent?: boolean; missionIndex?: number; isTutorial?: boolean }) => {
+    (
+      mode: GameMode,
+      options?: {
+        silent?: boolean;
+        missionIndex?: number;
+        isTutorial?: boolean;
+        startAltitude?: number;
+      }
+    ) => {
       const silent = options?.silent ?? false;
       const isTutorial = options?.isTutorial ?? false;
       const resolvedMissionIndex =
@@ -157,6 +215,8 @@ export default function App() {
       setLastSummary(null);
       setLastGrowth(null);
       setTutorialBonusAwarded(false);
+      setDoubleShardsClaimedThisRun(false);
+      setPendingRewardedAd(null);
       setLastMode(mode);
       if (resolvedMissionIndex !== undefined) {
         setActiveMissionIndex(resolvedMissionIndex);
@@ -190,6 +250,7 @@ export default function App() {
         pilotLevel,
         missionIndex: resolvedMissionIndex,
         isTutorial,
+        startAltitude: options?.startAltitude,
       });
     },
     [profile, daily.dateKey]
@@ -236,8 +297,20 @@ export default function App() {
         modeParam === 'daily' || modeParam === 'blitz' || modeParam === 'mission'
           ? modeParam
           : 'endless';
+      const rawStartAlt = Number(params.get('startAlt') ?? '0');
+      const startAltitude =
+        Number.isFinite(rawStartAlt) && rawStartAlt > 0 ? Math.min(2400, Math.floor(rawStartAlt)) : 0;
+      const rawMissionIdx = Number(params.get('mission') ?? '0');
+      const missionIndex =
+        Number.isFinite(rawMissionIdx) && rawMissionIdx >= 0
+          ? Math.min(CAMPAIGN_MISSIONS.length - 1, Math.floor(rawMissionIdx))
+          : 0;
       window.requestAnimationFrame(() => {
-        startRun(mode, { silent: true, missionIndex: mode === 'mission' ? 0 : undefined });
+        startRun(mode, {
+          silent: true,
+          missionIndex: mode === 'mission' ? missionIndex : undefined,
+          startAltitude: startAltitude > 0 ? startAltitude : undefined,
+        });
       });
     }
   }, [startRun, startTutorial]);
@@ -478,6 +551,223 @@ export default function App() {
     [daily.dateKey]
   );
 
+  const handleClaimDailyMasteryBonus = useCallback(() => {
+    setProfile((prev) => {
+      const res = claimDailyMasteryBonus(prev, daily.dateKey);
+      if (res.claimed) {
+        soundEngine.playRewardChime();
+        hapticEngine.trigger('reward');
+      }
+      return res.profile;
+    });
+  }, [daily.dateKey]);
+
+  const handleClaimWeeklyContract = useCallback(
+    (contractId: string) => {
+      setProfile((prev) => {
+        const res = claimWeeklyContract(prev, contractId, daily.dateKey);
+        if (res.claimed) {
+          soundEngine.playRewardChime();
+          hapticEngine.trigger('reward');
+        }
+        return res.profile;
+      });
+    },
+    [daily.dateKey]
+  );
+
+  const handleClaimWeeklyGrandCrate = useCallback(() => {
+    setProfile((prev) => {
+      const res = claimWeeklyGrandCrate(prev, daily.dateKey);
+      if (res.claimed) {
+        soundEngine.playRewardChime();
+        hapticEngine.trigger('reward');
+      }
+      return res.profile;
+    });
+  }, [daily.dateKey]);
+
+  const handleClaimSeasonTier = useCallback(
+    (tierNumber: number) => {
+      setProfile((prev) => {
+        const res = claimSeasonOdysseyTier(prev, tierNumber, daily.dateKey);
+        if (res.claimed) {
+          soundEngine.playRewardChime();
+          hapticEngine.trigger('reward');
+        }
+        return res.profile;
+      });
+    },
+    [daily.dateKey]
+  );
+
+  const handleClaimSeasonPremiumTier = useCallback(
+    (tierNumber: number) => {
+      setProfile((prev) => {
+        const res = claimSeasonOdysseyPremiumTier(prev, tierNumber, daily.dateKey);
+        if (res.claimed) {
+          soundEngine.playRewardChime();
+          hapticEngine.trigger('reward');
+        }
+        return res.profile;
+      });
+    },
+    [daily.dateKey]
+  );
+
+  const openShop = useCallback((initialTab: 'featured' | 'shards' = 'featured') => {
+    soundEngine.playUiTap();
+    setShopStatusMessage(null);
+    setShopInitialTab(initialTab);
+    setDrawer('shop');
+  }, []);
+
+  const triggerRewardedPlacement = useCallback(
+    async (placementId: RewardedAdPlacementId, onRewarded: () => void) => {
+      const mon = normalizeMonetizationState(profileRef.current.monetization);
+      if (mon.noAdsOwned) {
+        onRewarded();
+        return;
+      }
+      if (hasNativeRewardedAdPlugin()) {
+        const res = await executeNativeRewardedAd(placementId);
+        if (res.rewarded) {
+          onRewarded();
+        }
+        return;
+      }
+      setPendingRewardedAd({ placementId, onRewarded });
+    },
+    []
+  );
+
+  const handlePurchaseProduct = useCallback(
+    async (productId: string) => {
+      if (busyProductId) return;
+      setBusyProductId(productId);
+      setShopStatusMessage(null);
+      try {
+        const res = await executeStorePurchase(productId);
+        if (!res.success) {
+          if (!res.cancelled && res.errorMessage) {
+            setShopStatusMessage(res.errorMessage);
+          }
+          return;
+        }
+        const outcome = applyStorePurchase(
+          profileRef.current,
+          productId,
+          daily.dateKey,
+          res.platform
+        );
+        if (outcome.purchased) {
+          profileRef.current = outcome.profile;
+          setProfile(outcome.profile);
+          soundEngine.playRewardChime();
+          hapticEngine.trigger('reward');
+          const shardNote =
+            outcome.shardsGranted > 0
+              ? ` (+${outcome.shardsGranted.toLocaleString()} Shards${
+                  outcome.rebateShards > 0
+                    ? `, incl. +${outcome.rebateShards.toLocaleString()} duplicate rebate`
+                    : ''
+                })`
+              : '';
+          setShopStatusMessage(`Unlocked ${outcome.productTitle}${shardNote}`);
+        } else if (outcome.alreadyOwned) {
+          setShopStatusMessage(`${outcome.productTitle} is already active on this device.`);
+        }
+      } finally {
+        setBusyProductId(null);
+      }
+    },
+    [busyProductId, daily.dateKey]
+  );
+
+  const handleRestorePurchases = useCallback(async () => {
+    if (restoringPurchases) return;
+    setRestoringPurchases(true);
+    setShopStatusMessage(null);
+    try {
+      const res = await executeRestorePurchases();
+      if (!res.success) {
+        setShopStatusMessage(res.errorMessage ?? 'Unable to restore purchases right now.');
+        return;
+      }
+      const restored = restoreStorePurchases(
+        profileRef.current,
+        daily.dateKey,
+        res.nativeProductIds
+      );
+      profileRef.current = restored.profile;
+      setProfile(restored.profile);
+      if (restored.restoredCount > 0) {
+        soundEngine.playRewardChime();
+        hapticEngine.trigger('reward');
+        setShopStatusMessage(
+          `Restored ${restored.restoredCount} pack${restored.restoredCount > 1 ? 's' : ''}: ${restored.restoredTitles.join(', ')}.`
+        );
+      } else {
+        setShopStatusMessage('All eligible purchases are already synced on this device.');
+      }
+    } finally {
+      setRestoringPurchases(false);
+    }
+  }, [daily.dateKey, restoringPurchases]);
+
+  const handleClaimRewardedShardDrop = useCallback(() => {
+    void triggerRewardedPlacement('daily_shard_drop', () => {
+      const res = applyRewardedDailyShardDrop(profileRef.current, daily.dateKey);
+      if (res.claimed) {
+        profileRef.current = res.profile;
+        setProfile(res.profile);
+        soundEngine.playRewardChime();
+        hapticEngine.trigger('reward');
+        setShopStatusMessage(`Claimed +${res.shardsAwarded} Star Shards from Supply Drop.`);
+      }
+    });
+  }, [daily.dateKey, triggerRewardedPlacement]);
+
+  const handleDoubleRunShards = useCallback(() => {
+    if (!lastSummary || doubleShardsClaimedThisRun) return;
+    const runShards = lastSummary.shardsEarned;
+    void triggerRewardedPlacement('double_run_shards', () => {
+      const res = applyRewardedDoubleRunShards(profileRef.current, runShards, daily.dateKey);
+      profileRef.current = res.profile;
+      setProfile(res.profile);
+      setDoubleShardsClaimedThisRun(true);
+      soundEngine.playRewardChime();
+      hapticEngine.trigger('reward');
+    });
+  }, [daily.dateKey, doubleShardsClaimedThisRun, lastSummary, triggerRewardedPlacement]);
+
+  const handleAcceptRevive = useCallback(() => {
+    void triggerRewardedPlacement('revive_run', () => {
+      soundEngine.playRewardChime();
+      hapticEngine.trigger('reward');
+      engineRef.current?.reviveCurrentRun();
+    });
+  }, [triggerRewardedPlacement]);
+
+  const handleDeclineRevive = useCallback(() => {
+    soundEngine.playUiTap();
+    engineRef.current?.declineRevive();
+  }, []);
+
+  const handleClaimStarChest = useCallback(
+    (chestId: string) => {
+      setProfile((prev) => {
+        const res = claimStarChest(prev, chestId, daily.dateKey);
+        if (res.claimed) {
+          soundEngine.playRewardChime();
+          hapticEngine.trigger('reward');
+        }
+        return res.profile;
+      });
+    },
+    [daily.dateKey]
+  );
+
   const handleClaimMilestone = useCallback((milestoneId: string) => {
     setProfile((prev) => {
       const res = claimMilestoneReward(prev, milestoneId);
@@ -501,16 +791,28 @@ export default function App() {
   }, []);
 
   const handleCommitLuckyWheelSpin = useCallback(
-    (segmentId: string): LuckyWheelSpinOutcome | null => {
-      const res = applyLuckyWheelSpin(profileRef.current, segmentId, daily.dateKey);
+    (segmentId: string, adSponsored = false): LuckyWheelSpinOutcome | null => {
+      const res = applyLuckyWheelSpin(profileRef.current, segmentId, daily.dateKey, undefined, {
+        adSponsored,
+      });
       if (res.status !== 'ok' || !res.outcome) {
         return null;
       }
-      profileRef.current = res.profile;
-      setProfile(res.profile);
+      const finalProfile = adSponsored
+        ? recordRewardedWheelSpinUsed(res.profile, daily.dateKey)
+        : res.profile;
+      profileRef.current = finalProfile;
+      setProfile(finalProfile);
       return res.outcome;
     },
     [daily.dateKey]
+  );
+
+  const handleRequestAdBonusSpin = useCallback(
+    (onGranted: () => void) => {
+      void triggerRewardedPlacement('wheel_bonus_spin', onGranted);
+    },
+    [triggerRewardedPlacement]
   );
 
   const handlePlayMission = useCallback(
@@ -545,11 +847,15 @@ export default function App() {
 
       if (key === 'escape') {
         e.preventDefault();
-        if (drawer !== 'none') {
+        if (pendingRewardedAd) {
+          setPendingRewardedAd(null);
+        } else if (drawer !== 'none') {
           setDrawer('none');
           setPreviewSkinId(null);
           setPreviewTrailId(null);
           setPreviewBackgroundId(null);
+        } else if (hud.phase === 'revive') {
+          handleDeclineRevive();
         } else if (hud.phase === 'playing') {
           handlePause();
         } else if (hud.phase === 'paused') {
@@ -558,7 +864,7 @@ export default function App() {
         return;
       }
 
-      if (drawer !== 'none') return;
+      if (drawer !== 'none' || pendingRewardedAd) return;
 
       if (hud.phase === 'title') {
         if (e.code === 'Space' || e.key === 'Enter') {
@@ -650,6 +956,7 @@ export default function App() {
     };
   }, [
     drawer,
+    pendingRewardedAd,
     hud.phase,
     hud.tutorialStep,
     hud.tutorialFrozen,
@@ -659,6 +966,7 @@ export default function App() {
     profile.tutorialCompleted,
     handlePause,
     handleResume,
+    handleDeclineRevive,
     handleToggleMute,
     handleCycleScreenShake,
     startRun,
@@ -679,7 +987,7 @@ export default function App() {
         activeTrailId={effectiveTrailId}
         activeBackgroundId={effectiveBackgroundId}
         screenShakeIntensity={profile.screenShakeIntensity}
-        modalOpen={drawer !== 'none'}
+        modalOpen={drawer !== 'none' || Boolean(pendingRewardedAd)}
         studioOpen={drawer === 'skins'}
         onHudChange={setHud}
         onRunComplete={handleRunComplete}
@@ -735,6 +1043,7 @@ export default function App() {
             soundEngine.playUiTap();
             setDrawer('wheel');
           }}
+          onOpenShop={() => openShop('featured')}
           onToggleMute={handleToggleMute}
           onToggleHaptics={handleToggleHaptics}
           onCycleScreenShake={handleCycleScreenShake}
@@ -794,6 +1103,19 @@ export default function App() {
         />
       )}
 
+      {/* Second-Chance Revive Modal (1× per run on meaningful climb) */}
+      {hud.phase === 'revive' && (
+        <ReviveOfferModal
+          skin={activeSkin}
+          score={hud.score}
+          altitude={hud.altitude}
+          noAdsOwned={normalizeMonetizationState(profile.monetization).noAdsOwned}
+          paused={Boolean(pendingRewardedAd)}
+          onAcceptRevive={handleAcceptRevive}
+          onDeclineRevive={handleDeclineRevive}
+        />
+      )}
+
       {/* Game Over / Mission Victory / Blitz Complete Modal */}
       {hud.phase === 'gameover' && lastSummary && drawer === 'none' && (
         <GameOverModal
@@ -802,6 +1124,8 @@ export default function App() {
           profile={profile}
           skin={activeSkin}
           hasNextMission={hasNextMission}
+          doubleShardsClaimedThisRun={doubleShardsClaimedThisRun}
+          onDoubleRunShards={handleDoubleRunShards}
           onPlayAgain={() =>
             startRun(lastMode, {
               missionIndex: lastMode === 'mission' ? activeMissionIndex : undefined,
@@ -813,6 +1137,7 @@ export default function App() {
               : undefined
           }
           onActivateFreeShield={() => handleActivateFreePerk('shield')}
+          onOpenShop={() => openShop('featured')}
           onOpenSkins={() => {
             soundEngine.playUiTap();
             setDrawer('skins');
@@ -867,6 +1192,7 @@ export default function App() {
           profile={profile}
           skin={activeSkin}
           onPlayMission={handlePlayMission}
+          onClaimStarChest={handleClaimStarChest}
           onClose={() => setDrawer('none')}
         />
       )}
@@ -900,6 +1226,12 @@ export default function App() {
           onSelectOrUnlockBundle={handleSelectOrUnlockBundle}
           onClaimAtelierGrant={handleClaimAtelierGrant}
           onUnlockAtelierPass={handleUnlockAtelierPass}
+          onOpenShop={() => {
+            setPreviewSkinId(null);
+            setPreviewTrailId(null);
+            setPreviewBackgroundId(null);
+            openShop('featured');
+          }}
           onClose={() => {
             setPreviewSkinId(null);
             setPreviewTrailId(null);
@@ -921,7 +1253,7 @@ export default function App() {
         />
       )}
 
-      {/* Daily Quests, Chest & Ad-Free Rewards Drawer */}
+      {/* Daily Quests, Weekly Operations & Monthly Odyssey Drawer */}
       {drawer === 'rewards' && (
         <RewardsDrawer
           profile={profile}
@@ -930,11 +1262,25 @@ export default function App() {
           onClaimDailyChest={handleClaimDailyChest}
           onClaimLoginReward={handleClaimLoginReward}
           onClaimDailyQuest={handleClaimDailyQuest}
+          onClaimDailyMasteryBonus={handleClaimDailyMasteryBonus}
+          onClaimWeeklyContract={handleClaimWeeklyContract}
+          onClaimWeeklyGrandCrate={handleClaimWeeklyGrandCrate}
+          onClaimSeasonTier={handleClaimSeasonTier}
+          onClaimSeasonPremiumTier={handleClaimSeasonPremiumTier}
+          onOpenShopForOdyssey={() => openShop('featured')}
           onClaimMilestone={handleClaimMilestone}
           onActivateFreePerk={handleActivateFreePerk}
           onOpenWheel={() => {
             soundEngine.playUiTap();
             setDrawer('wheel');
+          }}
+          onOpenMissions={() => {
+            soundEngine.playUiTap();
+            setDrawer('missions');
+          }}
+          onPlayMode={(mode) => {
+            setSelectedMode(mode);
+            startRun(mode);
           }}
           onPlayDaily={() => startRun('daily')}
           onClose={() => setDrawer('none')}
@@ -948,8 +1294,55 @@ export default function App() {
           skin={activeSkin}
           dateKey={daily.dateKey}
           onCommitSpin={handleCommitLuckyWheelSpin}
+          onRequestAdBonusSpin={handleRequestAdBonusSpin}
           onEquipSkin={handleSelectOrUnlockSkin}
           onClose={() => setDrawer('none')}
+        />
+      )}
+
+      {/* ORBITA Storefront Drawer (App Store / Google Play Ready) */}
+      {drawer === 'shop' && (
+        <ShopDrawer
+          profile={profile}
+          skin={activeSkin}
+          dateKey={daily.dateKey}
+          initialTab={shopInitialTab}
+          busyProductId={busyProductId}
+          restoring={restoringPurchases}
+          statusMessage={shopStatusMessage}
+          onPurchaseProduct={(id) => {
+            void handlePurchaseProduct(id);
+          }}
+          onClaimRewardedShardDrop={handleClaimRewardedShardDrop}
+          onRestorePurchases={() => {
+            void handleRestorePurchases();
+          }}
+          onOpenAtelier={() => {
+            soundEngine.playUiTap();
+            setDrawer('skins');
+          }}
+          onOpenOdyssey={() => {
+            soundEngine.playUiTap();
+            setDrawer('rewards');
+          }}
+          onClose={() => setDrawer('none')}
+        />
+      )}
+
+      {/* Web Sandbox Rewarded Video Preview Overlay (Replaced by AdMob on Native iOS/Android) */}
+      {pendingRewardedAd && (
+        <RewardedAdOverlay
+          placementId={pendingRewardedAd.placementId}
+          skin={activeSkin}
+          onComplete={() => {
+            const cb = pendingRewardedAd.onRewarded;
+            setPendingRewardedAd(null);
+            cb();
+          }}
+          onCancel={() => {
+            soundEngine.playUiTap();
+            setPendingRewardedAd(null);
+          }}
         />
       )}
     </main>

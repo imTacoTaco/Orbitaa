@@ -4,60 +4,128 @@ import { GameSkin } from '../game/skins';
 interface OrbitaLogoProps {
   skin: GameSkin;
   compact?: boolean;
+  align?: 'center' | 'left';
 }
 
-export const OrbitaLogo: React.FC<OrbitaLogoProps> = ({ skin, compact = false }) => {
-  const { ink, orbCore, sweetSpot, anchorClassic, surface } = skin.palette;
+export const OrbitaLogo: React.FC<OrbitaLogoProps> = ({
+  skin,
+  compact = false,
+  align = 'center',
+}) => {
+  const { ink, orbCore, sweetSpot, prismGate } = skin.palette;
 
   return (
-    <div className="flex flex-col items-center select-none">
+    <div
+      className={`flex flex-col select-none ${
+        align === 'left' ? 'items-start' : 'items-center'
+      }`}
+    >
       <svg
-        viewBox="0 0 312 76"
-        className={compact ? 'w-44 h-auto' : 'w-56 sm:w-68 h-auto'}
+        viewBox="0 0 320 68"
+        className={compact ? 'w-44 sm:w-48 h-auto' : 'w-52 sm:w-64 h-auto'}
         role="img"
         aria-label="ORBITA"
       >
-        {/* Architectural Orbital 'O' with Precision Outer Halo & Golden Sweet Arc */}
-        <g transform="translate(38, 39)">
+        {/* Precision Dual-Axis Orbital Gyroscope Crest */}
+        <g transform="translate(34, 34)">
+          {/* Outer corner calibration ticks */}
+          <path
+            d="M -26 -14 L -26 -24 L -16 -24 M 16 -24 L 26 -24 L 26 -14 M 26 14 L 26 24 L 16 24 M -16 24 L -26 24 L -26 14"
+            fill="none"
+            stroke={prismGate}
+            strokeOpacity="0.5"
+            strokeWidth="1.5"
+            strokeLinecap="square"
+          />
+
+          {/* Swept inclined orbital trajectory ellipse */}
+          <ellipse
+            cx="0"
+            cy="0"
+            rx="24"
+            ry="11"
+            transform="rotate(-28)"
+            fill="none"
+            stroke={prismGate}
+            strokeWidth="2.4"
+            strokeOpacity="0.82"
+          />
+
+          {/* Primary circular gimbal ring */}
           <circle
             cx="0"
             cy="0"
-            r="26"
+            r="16.5"
             fill="none"
             stroke={ink}
-            strokeOpacity="0.16"
-            strokeWidth="1.25"
-            strokeDasharray="4 4"
+            strokeOpacity="0.88"
+            strokeWidth="3.6"
           />
-          <circle cx="0" cy="0" r="19.5" fill="none" stroke={ink} strokeWidth="5.8" />
-          {/* Golden sweet-spot arc overlaid cleanly on upper rim */}
+
+          {/* Glowing Champagne Gold Sweet-Spot Launch Arc */}
           <path
-            d="M -13.8 -13.8 A 19.5 19.5 0 0 1 13.8 -13.8"
+            d="M -11.8 -11.6 A 16.5 16.5 0 0 1 13.8 -9.1"
             fill="none"
             stroke={sweetSpot}
-            strokeWidth="6.2"
-            strokeLinecap="round"
+            strokeWidth="4.8"
+            strokeLinecap="butt"
           />
-          {/* Inner precision anchor core */}
-          <circle cx="0" cy="0" r="5.4" fill={anchorClassic} />
-          <circle cx="0" cy="0" r="2.1" fill={surface} />
-          {/* Sculpted Spark Orb riding the orbital rim */}
-          <circle cx="14.2" cy="-14.2" r="5.6" fill={orbCore} stroke={ink} strokeWidth="2" />
-          <circle cx="12.6" cy="-15.8" r="1.5" fill="#FFFFFF" fillOpacity="0.82" />
+
+          {/* Precision center anchor diamond */}
+          <rect
+            x="-3.6"
+            y="-3.6"
+            width="7.2"
+            height="7.2"
+            transform="rotate(45)"
+            fill={prismGate}
+          />
+
+          {/* Solar Tangerine Orb riding the outer apex */}
+          <circle cx="14.5" cy="-10.5" r="5.2" fill={orbCore} stroke={ink} strokeWidth="1.6" />
+          <circle cx="13.2" cy="-11.8" r="1.4" fill="#FFFFFF" fillOpacity="0.9" />
         </g>
 
-        {/* Bold geometric letterforms paired with tight architectural tracking */}
+        {/* Sculpted Oxanium Angular Wordmark */}
         <text
-          x="70"
-          y="55"
+          x="74"
+          y="46"
           fill={ink}
-          fontFamily="Outfit, sans-serif"
+          fontFamily="Oxanium, sans-serif"
           fontWeight="800"
-          fontSize="47"
-          letterSpacing="5.5"
+          fontSize="41"
+          letterSpacing="6.5"
         >
-          RBITA
+          ORBITA
         </text>
+
+        {/* Razor-thin horizontal telemetry rule beneath wordmark */}
+        <line
+          x1="75"
+          y1="56"
+          x2="196"
+          y2="56"
+          stroke={prismGate}
+          strokeOpacity="0.6"
+          strokeWidth="2"
+        />
+        <line
+          x1="202"
+          y1="56"
+          x2="238"
+          y2="56"
+          stroke={orbCore}
+          strokeWidth="2"
+        />
+        <line
+          x1="244"
+          y1="56"
+          x2="294"
+          y2="56"
+          stroke={sweetSpot}
+          strokeOpacity="0.7"
+          strokeWidth="2"
+        />
       </svg>
     </div>
   );

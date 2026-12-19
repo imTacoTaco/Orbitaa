@@ -1,10 +1,13 @@
+import { computeAltitudePace } from './altitudeAtmosphere';
 import { CAMPAIGN_MISSIONS, CampaignMission } from './missions';
 import {
   createMulberry32,
   DailyChallengeConfig,
   getDailyChallenge,
+  getIsoWeekKey,
   getLocalDateKey,
   getPreviousDateKey,
+  getSeasonKey,
   hashStringToSeed,
 } from './prng';
 import {
@@ -38,8 +41,10 @@ export const MAX_COMBO = 12;
 export const FEVER_COMBO_THRESHOLD = 5;
 export const BLITZ_DURATION_SECONDS = 60;
 
+import type { MonetizationProfileState } from './monetization';
+
 export type GameMode = 'endless' | 'daily' | 'mission' | 'blitz';
-export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
+export type GamePhase = 'title' | 'playing' | 'paused' | 'revive' | 'gameover';
 export type AnchorType = 'start' | 'classic' | 'pulse' | 'drifter' | 'warp';
 export type ScreenShakeIntensity = 'off' | 'low' | 'medium' | 'high';
 
@@ -637,6 +642,8 @@ export interface DifficultyParams {
   hazardDriftChance: number;
   zoneIndex: number;
   zoneScoreMultiplier: number;
+  mapSpeedMultiplier: number;
+  gravityScale: number;
 }
 
 export type UpgradeId = 'tetherReach' | 'sweetArc' | 'shardMagnet' | 'fuseStability';
@@ -650,38 +657,50 @@ export interface UpgradeDefinition {
   effectLabel: (level: number) => string;
 }
 
+function computePiecewiseUpgradeBonus(
+  level: number,
+  standardPerLevel: number,
+  masterworkPerLevel: number
+): number {
+  const safe = Math.max(0, Math.min(8, Math.floor(level)));
+  const standard = Math.min(4, safe);
+  const masterwork = Math.max(0, safe - 4);
+  return standard * standardPerLevel + masterwork * masterworkPerLevel;
+}
+
 export const UPGRADE_CATALOG: UpgradeDefinition[] = [
   {
     id: 'tetherReach',
     name: 'Tether Reach',
-    description: 'Extends lock-on distance for easier mid-air catches.',
-    maxLevel: 4,
-    costs: [60, 140, 260, 420],
-    effectLabel: (lvl) => `+${lvl * 12} reach`,
+    description: 'Extends lock-on distance for easier mid-air catches (Lv.5–8 Masterwork).',
+    maxLevel: 8,
+    costs: [60, 140, 260, 420, 720, 1150, 1750, 2500],
+    effectLabel: (lvl) => `+${computePiecewiseUpgradeBonus(lvl, 12, 7)} reach`,
   },
   {
     id: 'sweetArc',
     name: 'Golden Arc',
-    description: 'Widens the golden sweet-spot window for bigger combos.',
-    maxLevel: 4,
-    costs: [80, 170, 300, 480],
-    effectLabel: (lvl) => `+${lvl * 8}% arc`,
+    description: 'Widens the golden sweet-spot window for deeper combos (Lv.5–8 Masterwork).',
+    maxLevel: 8,
+    costs: [80, 170, 300, 480, 800, 1250, 1900, 2700],
+    effectLabel: (lvl) => `+${computePiecewiseUpgradeBonus(lvl, 8, 4)}% arc`,
   },
   {
     id: 'shardMagnet',
     name: 'Shard Magnet',
-    description: 'Pulls nearby shards and crowns from farther away.',
-    maxLevel: 4,
-    costs: [70, 150, 280, 440],
-    effectLabel: (lvl) => `+${lvl * 14} pull`,
+    description: 'Pulls nearby shards and crowns from farther away (Lv.5–8 Masterwork).',
+    maxLevel: 8,
+    costs: [70, 150, 280, 440, 740, 1180, 1800, 2550],
+    effectLabel: (lvl) => `+${computePiecewiseUpgradeBonus(lvl, 14, 9)} pull`,
   },
   {
     id: 'fuseStability',
     name: 'Fuse Stability',
-    description: 'Slows anchor collapse so you have calmer aiming time.',
-    maxLevel: 4,
-    costs: [75, 160, 290, 460],
-    effectLabel: (lvl) => `+${(lvl * 0.35).toFixed(2)}s fuse`,
+    description: 'Slows anchor collapse so you have calmer aiming time (Lv.5–8 Masterwork).',
+    maxLevel: 8,
+    costs: [75, 160, 290, 460, 760, 1200, 1850, 2600],
+    effectLabel: (lvl) =>
+      `+${computePiecewiseUpgradeBonus(lvl, 0.35, 0.2).toFixed(2)}s fuse`,
   },
 ];
 
@@ -696,17 +715,36 @@ export interface EffectiveUpgradeBonuses {
 
 export function getEffectiveUpgradeBonuses(upgrades: UpgradeLevels): EffectiveUpgradeBonuses {
   return {
-    tetherRange: TETHER_RANGE + (upgrades.tetherReach || 0) * 12,
-    sweetArcMultiplier: 1 + (upgrades.sweetArc || 0) * 0.08,
-    pickupRadiusBonus: (upgrades.shardMagnet || 0) * 14,
-    collapseBonusSeconds: (upgrades.fuseStability || 0) * 0.35,
+    tetherRange: TETHER_RANGE + computePiecewiseUpgradeBonus(upgrades.tetherReach || 0, 12, 7),
+    sweetArcMultiplier: 1 + computePiecewiseUpgradeBonus(upgrades.sweetArc || 0, 0.08, 0.04),
+    pickupRadiusBonus: computePiecewiseUpgradeBonus(upgrades.shardMagnet || 0, 14, 9),
+    collapseBonusSeconds: computePiecewiseUpgradeBonus(upgrades.fuseStability || 0, 0.35, 0.2),
   };
 }
 
+export type DailyQuestMetric =
+  | 'perfectSnaps'
+  | 'prismGates'
+  | 'shardsCollected'
+  | 'altitudeTotal'
+  | 'blitzRuns'
+  | 'runsCompleted'
+  | 'bestRunAltitude'
+  | 'bestRunCombo'
+  | 'bestRunScore'
+  | 'missionsClearedToday';
+
+export type DailyQuestTier = 1 | 2 | 3;
+
 export interface DailyQuest {
   id: string;
+  tier: DailyQuestTier;
+  tierLabel: 'Standard' | 'Hard' | 'Elite';
   title: string;
-  metric: 'perfectSnaps' | 'prismGates' | 'shardsCollected' | 'altitudeTotal' | 'blitzRuns';
+  /** Clear plain-English instruction explaining exactly how to progress this quest. */
+  instruction: string;
+  recommendedMode: GameMode | 'any';
+  metric: DailyQuestMetric;
   target: number;
   rewardShards: number;
   rewardXp: number;
@@ -718,8 +756,19 @@ export interface DailyQuestDayState {
   shardsCollected: number;
   altitudeTotal: number;
   blitzRuns: number;
+  runsCompleted: number;
+  bestRunAltitude: number;
+  bestRunCombo: number;
+  bestRunScore: number;
+  missionsClearedToday: number;
   claimedIds: string[];
+  masteryBonusClaimed: boolean;
 }
+
+export const DAILY_QUEST_MASTERY_BONUS = {
+  shards: 180,
+  xp: 200,
+};
 
 export function createEmptyDailyQuestState(): DailyQuestDayState {
   return {
@@ -728,62 +777,788 @@ export function createEmptyDailyQuestState(): DailyQuestDayState {
     shardsCollected: 0,
     altitudeTotal: 0,
     blitzRuns: 0,
+    runsCompleted: 0,
+    bestRunAltitude: 0,
+    bestRunCombo: 0,
+    bestRunScore: 0,
+    missionsClearedToday: 0,
     claimedIds: [],
+    masteryBonusClaimed: false,
   };
 }
 
-const QUEST_POOL: DailyQuest[] = [
+export function normalizeDailyQuestDayState(
+  raw?: Partial<DailyQuestDayState> | null
+): DailyQuestDayState {
+  const base = createEmptyDailyQuestState();
+  if (!raw || typeof raw !== 'object') return base;
+  const num = (v: unknown) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0;
+  return {
+    perfectSnaps: num(raw.perfectSnaps),
+    prismGates: num(raw.prismGates),
+    shardsCollected: num(raw.shardsCollected),
+    altitudeTotal: num(raw.altitudeTotal),
+    blitzRuns: num(raw.blitzRuns),
+    runsCompleted: num(raw.runsCompleted),
+    bestRunAltitude: num(raw.bestRunAltitude),
+    bestRunCombo: num(raw.bestRunCombo),
+    bestRunScore: num(raw.bestRunScore),
+    missionsClearedToday: num(raw.missionsClearedToday),
+    claimedIds: Array.isArray(raw.claimedIds)
+      ? raw.claimedIds.filter((x): x is string => typeof x === 'string')
+      : [],
+    masteryBonusClaimed: Boolean(raw.masteryBonusClaimed),
+  };
+}
+
+interface QuestTemplate {
+  id: string;
+  tier: DailyQuestTier;
+  tierLabel: 'Standard' | 'Hard' | 'Elite';
+  metric: DailyQuestMetric;
+  baseTarget: number;
+  maxTarget?: number;
+  roundStep: number;
+  recommendedMode: GameMode | 'any';
+  makeTitle: (target: number) => string;
+  instruction: string;
+  baseShards: number;
+  baseXp: number;
+}
+
+const QUEST_TEMPLATES: QuestTemplate[] = [
+  // Tier 1: Standard (approachable multi-run warmup, still longer than 1 quick run)
   {
-    id: 'q-perfect-6',
-    title: 'Land 6 Perfect Snaps today',
+    id: 'q-t1-perfects',
+    tier: 1,
+    tierLabel: 'Standard',
     metric: 'perfectSnaps',
-    target: 6,
-    rewardShards: 70,
-    rewardXp: 100,
+    baseTarget: 12,
+    roundStep: 2,
+    recommendedMode: 'any',
+    makeTitle: (t) => `Land ${t} Perfect Gold Snaps`,
+    instruction:
+      'Release while your orb passes inside the glowing gold arc across any mode (progress stacks across runs).',
+    baseShards: 85,
+    baseXp: 115,
   },
   {
-    id: 'q-prism-3',
-    title: 'Dash through 3 Prism Gates',
-    metric: 'prismGates',
-    target: 3,
-    rewardShards: 75,
-    rewardXp: 110,
-  },
-  {
-    id: 'q-shards-35',
-    title: 'Collect 35 Shards in runs',
-    metric: 'shardsCollected',
-    target: 35,
-    rewardShards: 65,
-    rewardXp: 95,
-  },
-  {
-    id: 'q-altitude-400',
-    title: 'Climb 400m total altitude',
+    id: 'q-t1-altitude',
+    tier: 1,
+    tierLabel: 'Standard',
     metric: 'altitudeTotal',
-    target: 400,
-    rewardShards: 80,
-    rewardXp: 120,
+    baseTarget: 650,
+    roundStep: 50,
+    recommendedMode: 'endless',
+    makeTitle: (t) => `Climb ${t.toLocaleString()}m total altitude`,
+    instruction:
+      'Ascend upward in Endless, Missions, Daily, or Blitz — every meter climbed today adds to your total.',
+    baseShards: 90,
+    baseXp: 120,
   },
   {
-    id: 'q-blitz-1',
-    title: 'Complete a 60s Blitz Sprint',
+    id: 'q-t1-shards',
+    tier: 1,
+    tierLabel: 'Standard',
+    metric: 'shardsCollected',
+    baseTarget: 75,
+    roundStep: 5,
+    recommendedMode: 'any',
+    makeTitle: (t) => `Collect ${t} Shards in runs`,
+    instruction:
+      'Fly through floating gold Shard crystals and trigger 5× Solar Fever to pull nearby shards magnetically.',
+    baseShards: 80,
+    baseXp: 110,
+  },
+  {
+    id: 'q-t1-runs',
+    tier: 1,
+    tierLabel: 'Standard',
+    metric: 'runsCompleted',
+    baseTarget: 3,
+    maxTarget: 5,
+    roundStep: 1,
+    recommendedMode: 'any',
+    makeTitle: (t) => `Complete ${t} flights today`,
+    instruction:
+      'Finish full flights in Endless, Campaign Missions, 60s Blitz, or today’s Daily Challenge.',
+    baseShards: 85,
+    baseXp: 115,
+  },
+
+  // Tier 2: Hard (demands skill or dedicated multi-run effort)
+  {
+    id: 'q-t2-prisms',
+    tier: 2,
+    tierLabel: 'Hard',
+    metric: 'prismGates',
+    baseTarget: 7,
+    roundStep: 1,
+    recommendedMode: 'blitz',
+    makeTitle: (t) => `Dash through ${t} Prism Gates`,
+    instruction:
+      'Line up your dotted trajectory through cyan Prism Gates between anchors — 60s Blitz & Missions spawn them frequently.',
+    baseShards: 125,
+    baseXp: 165,
+  },
+  {
+    id: 'q-t2-single-alt',
+    tier: 2,
+    tierLabel: 'Hard',
+    metric: 'bestRunAltitude',
+    baseTarget: 380,
+    roundStep: 20,
+    recommendedMode: 'endless',
+    makeTitle: (t) => `Reach ${t.toLocaleString()}m in a single climb`,
+    instruction:
+      'Survive past the Stratosphere and Mesosphere in one uninterrupted flight. Arming a Bounce Shield helps.',
+    baseShards: 135,
+    baseXp: 175,
+  },
+  {
+    id: 'q-t2-blitz',
+    tier: 2,
+    tierLabel: 'Hard',
     metric: 'blitzRuns',
-    target: 1,
-    rewardShards: 85,
-    rewardXp: 130,
+    baseTarget: 2,
+    maxTarget: 3,
+    roundStep: 1,
+    recommendedMode: 'blitz',
+    makeTitle: (t) => `Finish ${t} Blitz 60s Sprints`,
+    instruction:
+      'Switch to Blitz 60s mode and fly full 60-second time attacks (abyss falls rebound you for -3s instead of ending).',
+    baseShards: 130,
+    baseXp: 170,
+  },
+  {
+    id: 'q-t2-single-score',
+    tier: 2,
+    tierLabel: 'Hard',
+    metric: 'bestRunScore',
+    baseTarget: 3200,
+    roundStep: 200,
+    recommendedMode: 'endless',
+    makeTitle: (t) => `Score ${t.toLocaleString()}+ in one flight`,
+    instruction:
+      'Chain Perfect Gold Snaps to ignite 5× Solar Fever (1.5× score) and climb into higher altitude score zones.',
+    baseShards: 140,
+    baseXp: 185,
+  },
+
+  // Tier 3: Elite (long session / mastery challenge with high rewards)
+  {
+    id: 'q-t3-perfects',
+    tier: 3,
+    tierLabel: 'Elite',
+    metric: 'perfectSnaps',
+    baseTarget: 32,
+    roundStep: 4,
+    recommendedMode: 'any',
+    makeTitle: (t) => `Land ${t} Perfect Gold Snaps today`,
+    instruction:
+      'Sustained precision contract: release cleanly inside the gold arc 32+ times across your flights today.',
+    baseShards: 190,
+    baseXp: 240,
+  },
+  {
+    id: 'q-t3-combo',
+    tier: 3,
+    tierLabel: 'Elite',
+    metric: 'bestRunCombo',
+    baseTarget: 6,
+    maxTarget: 10,
+    roundStep: 1,
+    recommendedMode: 'endless',
+    makeTitle: (t) => `Chain a ${t}× Combo in a single run`,
+    instruction:
+      'Hit consecutive Perfect Gold Snaps without a single normal release (golden Combo Crowns also add +1× instantly).',
+    baseShards: 200,
+    baseXp: 260,
+  },
+  {
+    id: 'q-t3-altitude',
+    tier: 3,
+    tierLabel: 'Elite',
+    metric: 'altitudeTotal',
+    baseTarget: 1600,
+    roundStep: 100,
+    recommendedMode: 'endless',
+    makeTitle: (t) => `Climb ${t.toLocaleString()}m total altitude`,
+    instruction:
+      'Endurance contract: stack altitude across multiple deep runs in Endless, Missions, Blitz, or Daily.',
+    baseShards: 195,
+    baseXp: 250,
+  },
+  {
+    id: 'q-t3-missions',
+    tier: 3,
+    tierLabel: 'Elite',
+    metric: 'missionsClearedToday',
+    baseTarget: 2,
+    maxTarget: 3,
+    roundStep: 1,
+    recommendedMode: 'mission',
+    makeTitle: (t) => `Clear ${t} Campaign Missions today`,
+    instruction:
+      'Open Constellation Missions and earn at least 1★ on unlocked stages (replays of earlier missions also count).',
+    baseShards: 210,
+    baseXp: 270,
   },
 ];
 
-export function getDailyQuests(dateKey: string = getLocalDateKey()): DailyQuest[] {
-  const rng = createMulberry32(hashStringToSeed(`ORBITA_QUESTS_${dateKey}`));
-  const pool = [...QUEST_POOL];
-  const chosen: DailyQuest[] = [];
-  while (chosen.length < 3 && pool.length > 0) {
-    const idx = Math.floor(rng() * pool.length);
-    chosen.push(pool.splice(idx, 1)[0]);
+export function getDailyQuestRankScale(pilotLevel: number): {
+  targetMultiplier: number;
+  rewardMultiplier: number;
+  bracketLabel: string;
+} {
+  const lvl = Math.max(1, Math.floor(pilotLevel));
+  if (lvl >= 8) {
+    return { targetMultiplier: 1.5, rewardMultiplier: 1.55, bracketLabel: 'Master Contracts (Lv.8+)' };
   }
-  return chosen;
+  if (lvl >= 4) {
+    return { targetMultiplier: 1.25, rewardMultiplier: 1.25, bracketLabel: 'Veteran Contracts (Lv.4+)' };
+  }
+  return { targetMultiplier: 1.0, rewardMultiplier: 1.0, bracketLabel: 'Standard Contracts' };
+}
+
+function scaleQuestTarget(tpl: QuestTemplate, mult: number): number {
+  const raw = tpl.baseTarget * mult;
+  const rounded = Math.max(tpl.baseTarget, Math.round(raw / tpl.roundStep) * tpl.roundStep);
+  return tpl.maxTarget !== undefined ? Math.min(tpl.maxTarget, rounded) : rounded;
+}
+
+export function getDailyQuests(
+  dateKey: string = getLocalDateKey(),
+  pilotLevel = 1
+): DailyQuest[] {
+  const rng = createMulberry32(hashStringToSeed(`ORBITA_QUESTS_V2_${dateKey}`));
+  const { targetMultiplier, rewardMultiplier } = getDailyQuestRankScale(pilotLevel);
+
+  const pickFromTier = (tier: DailyQuestTier, excludeMetrics: Set<DailyQuestMetric>): DailyQuest => {
+    const candidates = QUEST_TEMPLATES.filter((q) => q.tier === tier);
+    const nonDup = candidates.filter((q) => !excludeMetrics.has(q.metric));
+    const pool = nonDup.length > 0 ? nonDup : candidates;
+    const chosen = pool[Math.floor(rng() * pool.length)];
+    excludeMetrics.add(chosen.metric);
+
+    const target = scaleQuestTarget(chosen, targetMultiplier);
+    const rewardShards = Math.round((chosen.baseShards * rewardMultiplier) / 5) * 5;
+    const rewardXp = Math.round((chosen.baseXp * rewardMultiplier) / 5) * 5;
+
+    return {
+      id: chosen.id,
+      tier: chosen.tier,
+      tierLabel: chosen.tierLabel,
+      title: chosen.makeTitle(target),
+      instruction: chosen.instruction,
+      recommendedMode: chosen.recommendedMode,
+      metric: chosen.metric,
+      target,
+      rewardShards,
+      rewardXp,
+    };
+  };
+
+  const usedMetrics = new Set<DailyQuestMetric>();
+  return [
+    pickFromTier(1, usedMetrics),
+    pickFromTier(2, usedMetrics),
+    pickFromTier(3, usedMetrics),
+  ];
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Weekly Flight Operations (Multi-Day Contracts · Resets Every Monday)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type WeeklyContractMetric =
+  | 'altitudeTotal'
+  | 'perfectSnaps'
+  | 'prismGates'
+  | 'shardsCollected'
+  | 'activeDays'
+  | 'dailyChallenges'
+  | 'missionsCleared'
+  | 'runsCompleted';
+
+export interface WeeklyContract {
+  id: string;
+  slot: 1 | 2 | 3 | 4;
+  categoryLabel: 'Endurance' | 'Precision' | 'Attendance' | 'Campaign';
+  title: string;
+  instruction: string;
+  recommendedMode: GameMode | 'any';
+  metric: WeeklyContractMetric;
+  target: number;
+  rewardShards: number;
+  rewardXp: number;
+  rewardSeasonPoints: number;
+}
+
+export interface WeeklyProgressState {
+  altitudeTotal: number;
+  perfectSnaps: number;
+  prismGates: number;
+  shardsCollected: number;
+  runsCompleted: number;
+  missionsCleared: number;
+  activeDates: string[];
+  dailyChallengeDates: string[];
+  claimedIds: string[];
+  grandCrateClaimed: boolean;
+}
+
+export const WEEKLY_GRAND_CRATE = {
+  shards: 650,
+  xp: 750,
+  seasonPoints: 600,
+  doubleShardsRuns: 3,
+};
+
+export function createEmptyWeeklyProgressState(): WeeklyProgressState {
+  return {
+    altitudeTotal: 0,
+    perfectSnaps: 0,
+    prismGates: 0,
+    shardsCollected: 0,
+    runsCompleted: 0,
+    missionsCleared: 0,
+    activeDates: [],
+    dailyChallengeDates: [],
+    claimedIds: [],
+    grandCrateClaimed: false,
+  };
+}
+
+export function normalizeWeeklyProgressState(
+  raw?: Partial<WeeklyProgressState> | null
+): WeeklyProgressState {
+  const base = createEmptyWeeklyProgressState();
+  if (!raw || typeof raw !== 'object') return base;
+  const num = (v: unknown) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0;
+  const strArr = (v: unknown) =>
+    Array.isArray(v) ? Array.from(new Set(v.filter((x): x is string => typeof x === 'string'))) : [];
+  return {
+    altitudeTotal: num(raw.altitudeTotal),
+    perfectSnaps: num(raw.perfectSnaps),
+    prismGates: num(raw.prismGates),
+    shardsCollected: num(raw.shardsCollected),
+    runsCompleted: num(raw.runsCompleted),
+    missionsCleared: num(raw.missionsCleared),
+    activeDates: strArr(raw.activeDates),
+    dailyChallengeDates: strArr(raw.dailyChallengeDates),
+    claimedIds: strArr(raw.claimedIds),
+    grandCrateClaimed: Boolean(raw.grandCrateClaimed),
+  };
+}
+
+interface WeeklyTemplate {
+  id: string;
+  slot: 1 | 2 | 3 | 4;
+  categoryLabel: WeeklyContract['categoryLabel'];
+  metric: WeeklyContractMetric;
+  baseTarget: number;
+  maxTarget?: number;
+  roundStep: number;
+  recommendedMode: GameMode | 'any';
+  makeTitle: (target: number) => string;
+  instruction: string;
+  baseShards: number;
+  baseXp: number;
+  seasonPoints: number;
+}
+
+const WEEKLY_TEMPLATES: WeeklyTemplate[] = [
+  // Slot 1: Multi-session Endurance
+  {
+    id: 'wk-altitude',
+    slot: 1,
+    categoryLabel: 'Endurance',
+    metric: 'altitudeTotal',
+    baseTarget: 4500,
+    roundStep: 250,
+    recommendedMode: 'endless',
+    makeTitle: (t) => `Ascend ${t.toLocaleString()}m this week`,
+    instruction:
+      'Every meter climbed across Endless, Missions, Daily, and 60s Blitz stacks all week until Monday reset.',
+    baseShards: 280,
+    baseXp: 340,
+    seasonPoints: 320,
+  },
+  {
+    id: 'wk-shards',
+    slot: 1,
+    categoryLabel: 'Endurance',
+    metric: 'shardsCollected',
+    baseTarget: 450,
+    roundStep: 25,
+    recommendedMode: 'any',
+    makeTitle: (t) => `Harvest ${t.toLocaleString()} Shards in flights`,
+    instruction:
+      'Collect Shard crystals during flights all week — 5× Solar Fever & Shard Magnet upgrades speed this up.',
+    baseShards: 260,
+    baseXp: 320,
+    seasonPoints: 320,
+  },
+  // Slot 2: Precision Mastery
+  {
+    id: 'wk-perfects',
+    slot: 2,
+    categoryLabel: 'Precision',
+    metric: 'perfectSnaps',
+    baseTarget: 120,
+    roundStep: 10,
+    recommendedMode: 'any',
+    makeTitle: (t) => `Land ${t} Perfect Gold Snaps`,
+    instruction:
+      'Release cleanly inside the glowing golden sweet-spot arc across multiple sessions this week.',
+    baseShards: 300,
+    baseXp: 360,
+    seasonPoints: 340,
+  },
+  {
+    id: 'wk-prisms',
+    slot: 2,
+    categoryLabel: 'Precision',
+    metric: 'prismGates',
+    baseTarget: 35,
+    roundStep: 5,
+    recommendedMode: 'blitz',
+    makeTitle: (t) => `Hyper-Dash ${t} Prism Gates`,
+    instruction:
+      'Line up your trajectory through cyan Prism Gates across Blitz 60s, Endless, and Mission climbs.',
+    baseShards: 290,
+    baseXp: 350,
+    seasonPoints: 340,
+  },
+  // Slot 3: Multi-Day Calendar Attendance (cannot be completed in 1 day!)
+  {
+    id: 'wk-active-days',
+    slot: 3,
+    categoryLabel: 'Attendance',
+    metric: 'activeDays',
+    baseTarget: 4,
+    maxTarget: 5,
+    roundStep: 1,
+    recommendedMode: 'any',
+    makeTitle: (t) => `Fly on ${t} separate days this week`,
+    instruction:
+      'Complete at least one flight on different calendar days between Monday and Sunday (multi-day contract).',
+    baseShards: 340,
+    baseXp: 400,
+    seasonPoints: 380,
+  },
+  {
+    id: 'wk-daily-challenges',
+    slot: 3,
+    categoryLabel: 'Attendance',
+    metric: 'dailyChallenges',
+    baseTarget: 3,
+    maxTarget: 4,
+    roundStep: 1,
+    recommendedMode: 'daily',
+    makeTitle: (t) => `Finish ${t} Daily Challenges this week`,
+    instruction:
+      'Complete the seeded Daily Challenge on separate days this week to prove consistent skill across modifiers.',
+    baseShards: 360,
+    baseXp: 420,
+    seasonPoints: 400,
+  },
+  // Slot 4: Campaign & Volume Push
+  {
+    id: 'wk-missions',
+    slot: 4,
+    categoryLabel: 'Campaign',
+    metric: 'missionsCleared',
+    baseTarget: 6,
+    maxTarget: 10,
+    roundStep: 1,
+    recommendedMode: 'mission',
+    makeTitle: (t) => `Clear ${t} Campaign Missions this week`,
+    instruction:
+      'Earn at least 1★ on Constellation Missions — pushing new chapters or chasing 3★ replays both count.',
+    baseShards: 330,
+    baseXp: 390,
+    seasonPoints: 360,
+  },
+  {
+    id: 'wk-runs',
+    slot: 4,
+    categoryLabel: 'Campaign',
+    metric: 'runsCompleted',
+    baseTarget: 18,
+    maxTarget: 28,
+    roundStep: 2,
+    recommendedMode: 'any',
+    makeTitle: (t) => `Complete ${t} total flights this week`,
+    instruction:
+      'Log full runs across Endless, Missions, 60s Blitz, or Daily Challenges throughout the week.',
+    baseShards: 310,
+    baseXp: 370,
+    seasonPoints: 350,
+  },
+];
+
+export function getWeeklyContracts(
+  dateKey: string = getLocalDateKey(),
+  pilotLevel = 1
+): WeeklyContract[] {
+  const weekKey = getIsoWeekKey(dateKey);
+  const rng = createMulberry32(hashStringToSeed(`ORBITA_WEEKLY_V1_${weekKey}`));
+  const { targetMultiplier, rewardMultiplier } = getDailyQuestRankScale(pilotLevel);
+
+  const pickSlot = (slot: 1 | 2 | 3 | 4): WeeklyContract => {
+    const pool = WEEKLY_TEMPLATES.filter((t) => t.slot === slot);
+    const chosen = pool[Math.floor(rng() * pool.length)];
+    const raw = chosen.baseTarget * targetMultiplier;
+    const rounded = Math.max(
+      chosen.baseTarget,
+      Math.round(raw / chosen.roundStep) * chosen.roundStep
+    );
+    const target =
+      chosen.maxTarget !== undefined ? Math.min(chosen.maxTarget, rounded) : rounded;
+    const rewardShards = Math.round((chosen.baseShards * rewardMultiplier) / 5) * 5;
+    const rewardXp = Math.round((chosen.baseXp * rewardMultiplier) / 5) * 5;
+
+    return {
+      id: chosen.id,
+      slot: chosen.slot,
+      categoryLabel: chosen.categoryLabel,
+      title: chosen.makeTitle(target),
+      instruction: chosen.instruction,
+      recommendedMode: chosen.recommendedMode,
+      metric: chosen.metric,
+      target,
+      rewardShards,
+      rewardXp,
+      rewardSeasonPoints: chosen.seasonPoints,
+    };
+  };
+
+  return [pickSlot(1), pickSlot(2), pickSlot(3), pickSlot(4)];
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 30-Tier Monthly Star Odyssey Pass (Long-Term Multi-Week Reward Track)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export interface SeasonOdysseyTier {
+  tier: number; // 1..30
+  requiredPoints: number;
+  isMilestone: boolean;
+  label: string;
+  rewardShards: number;
+  rewardXp: number;
+  rewardPerk?: 'shield' | 'doubleShards' | 'both';
+}
+
+export interface SeasonOdysseyState {
+  points: number;
+  claimedTiers: number[];
+  premiumUnlocked: boolean;
+  claimedPremiumTiers: number[];
+}
+
+export const SEASON_ODYSSEY_TIERS: SeasonOdysseyTier[] = Array.from({ length: 30 }, (_, idx) => {
+  const tier = idx + 1;
+  // Escalating cumulative Odyssey Points curve: ~150 at Tier 1 -> ~18,600 at Tier 30
+  // Designed for 2-4 weeks of regular play + Daily & Weekly operations.
+  const requiredPoints = Math.round(tier * 130 + tier * tier * 16.3) ;
+  const roundedReq = Math.round(requiredPoints / 10) * 10;
+  const isMilestone = tier % 5 === 0;
+  const rewardShards =
+    tier === 30
+      ? 1200
+      : isMilestone
+        ? 180 + tier * 24
+        : 75 + tier * 10;
+  const rewardXp =
+    tier === 30
+      ? 1000
+      : isMilestone
+        ? 140 + tier * 18
+        : 60 + tier * 8;
+  const rewardPerk: SeasonOdysseyTier['rewardPerk'] =
+    tier === 30
+      ? 'both'
+      : tier === 10 || tier === 20
+        ? 'doubleShards'
+        : tier === 5 || tier === 15 || tier === 25
+          ? 'shield'
+          : undefined;
+  const label =
+    tier === 30
+      ? 'Grand Odyssey Finale'
+      : isMilestone
+        ? `Milestone Cache ${tier / 5}`
+        : `Odyssey Tier ${tier}`;
+
+  return {
+    tier,
+    requiredPoints: roundedReq,
+    isMilestone,
+    label,
+    rewardShards,
+    rewardXp,
+    rewardPerk,
+  };
+});
+
+export function createEmptySeasonOdysseyState(): SeasonOdysseyState {
+  return { points: 0, claimedTiers: [], premiumUnlocked: false, claimedPremiumTiers: [] };
+}
+
+export function normalizeSeasonOdysseyState(
+  raw?: Partial<SeasonOdysseyState> | null
+): SeasonOdysseyState {
+  if (!raw || typeof raw !== 'object') return createEmptySeasonOdysseyState();
+  const points =
+    typeof raw.points === 'number' && Number.isFinite(raw.points)
+      ? Math.max(0, Math.round(raw.points))
+      : 0;
+  const claimedTiers = Array.isArray(raw.claimedTiers)
+    ? Array.from(
+        new Set(
+          raw.claimedTiers
+            .map((n) => Math.round(Number(n)))
+            .filter((n) => Number.isFinite(n) && n >= 1 && n <= SEASON_ODYSSEY_TIERS.length)
+        )
+      ).sort((a, b) => a - b)
+    : [];
+  const claimedPremiumTiers = Array.isArray(raw.claimedPremiumTiers)
+    ? Array.from(
+        new Set(
+          raw.claimedPremiumTiers
+            .map((n) => Math.round(Number(n)))
+            .filter((n) => Number.isFinite(n) && n >= 1 && n <= SEASON_ODYSSEY_TIERS.length)
+        )
+      ).sort((a, b) => a - b)
+    : [];
+  return {
+    points,
+    claimedTiers,
+    premiumUnlocked: Boolean(raw.premiumUnlocked),
+    claimedPremiumTiers,
+  };
+}
+
+export function getSeasonOdysseyProgress(
+  profile: PlayerProfile,
+  dateKey: string = getLocalDateKey()
+): {
+  seasonKey: string;
+  points: number;
+  currentTier: number;
+  maxTier: number;
+  nextTier: SeasonOdysseyTier | null;
+  progressPctToNext: number;
+  claimedTiers: number[];
+  premiumUnlocked: boolean;
+  claimedPremiumTiers: number[];
+  premiumClaimableCount: number;
+  claimableCount: number;
+} {
+  const seasonKey = getSeasonKey(dateKey);
+  const state = normalizeSeasonOdysseyState(profile.seasonOdyssey[seasonKey]);
+  let currentTier = 0;
+  for (const t of SEASON_ODYSSEY_TIERS) {
+    if (state.points >= t.requiredPoints) {
+      currentTier = t.tier;
+    } else {
+      break;
+    }
+  }
+  const nextTier = SEASON_ODYSSEY_TIERS[currentTier] ?? null;
+  const prevThreshold = currentTier > 0 ? SEASON_ODYSSEY_TIERS[currentTier - 1].requiredPoints : 0;
+  const progressPctToNext = nextTier
+    ? Math.min(
+        100,
+        Math.max(
+          0,
+          Math.round(
+            ((state.points - prevThreshold) / Math.max(1, nextTier.requiredPoints - prevThreshold)) *
+              100
+          )
+        )
+      )
+    : 100;
+
+  const freeClaimable = SEASON_ODYSSEY_TIERS.filter(
+    (t) => state.points >= t.requiredPoints && !state.claimedTiers.includes(t.tier)
+  ).length;
+  const premiumClaimableCount = state.premiumUnlocked
+    ? SEASON_ODYSSEY_TIERS.filter(
+        (t) => state.points >= t.requiredPoints && !state.claimedPremiumTiers.includes(t.tier)
+      ).length
+    : 0;
+
+  return {
+    seasonKey,
+    points: state.points,
+    currentTier,
+    maxTier: SEASON_ODYSSEY_TIERS.length,
+    nextTier,
+    progressPctToNext,
+    claimedTiers: state.claimedTiers,
+    premiumUnlocked: state.premiumUnlocked,
+    claimedPremiumTiers: state.claimedPremiumTiers,
+    premiumClaimableCount,
+    claimableCount: freeClaimable + premiumClaimableCount,
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Constellation Star Chests (Campaign 3★ Mastery Rewards: 15★ / 30★ / 45★ / 60★)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export interface ConstellationStarChest {
+  id: string;
+  starsRequired: number;
+  title: string;
+  rewardShards: number;
+  rewardXp: number;
+  rewardPerk: 'shield' | 'doubleShards' | 'both';
+}
+
+export const CONSTELLATION_STAR_CHESTS: ConstellationStarChest[] = [
+  {
+    id: 'stars-15',
+    starsRequired: 15,
+    title: 'Solstice Vault',
+    rewardShards: 260,
+    rewardXp: 240,
+    rewardPerk: 'shield',
+  },
+  {
+    id: 'stars-30',
+    starsRequired: 30,
+    title: 'Prism Treasury',
+    rewardShards: 520,
+    rewardXp: 460,
+    rewardPerk: 'doubleShards',
+  },
+  {
+    id: 'stars-45',
+    starsRequired: 45,
+    title: 'Obsidian Reliquary',
+    rewardShards: 880,
+    rewardXp: 780,
+    rewardPerk: 'both',
+  },
+  {
+    id: 'stars-60',
+    starsRequired: 60,
+    title: 'Celestial Crown Chest',
+    rewardShards: 1500,
+    rewardXp: 1400,
+    rewardPerk: 'both',
+  },
+];
+
+export function getTotalMissionStars(profile: PlayerProfile): number {
+  return Object.values(profile.missionStars).reduce((acc, s) => acc + s, 0);
 }
 
 export interface RankInfo {
@@ -801,7 +1576,12 @@ const RANK_TITLES = [
   'Prism Runner',
   'Solar Pilot',
   'Zenith Ace',
+  'Nebula Vanguard',
+  'Chronos Weaver',
+  'Obsidian Warden',
   'Celestial Legend',
+  'Astral Sovereign',
+  'Eternal Astrolabe',
 ];
 
 export function getRankFromXp(totalXp: number): RankInfo {
@@ -809,13 +1589,14 @@ export function getRankFromXp(totalXp: number): RankInfo {
   let remaining = Math.max(0, Math.floor(totalXp));
   let needed = 160;
 
-  while (remaining >= needed && level < 50) {
+  while (remaining >= needed && level < 100) {
     remaining -= needed;
     level += 1;
-    needed = Math.round(160 + (level - 1) * 65);
+    // Keep Lv.1-12 smooth; gradually steepen veteran levels Lv.13-100 for multi-month ascent
+    needed = Math.round(160 + (level - 1) * 65 + Math.max(0, level - 12) * 35);
   }
 
-  const titleIndex = Math.min(RANK_TITLES.length - 1, Math.floor((level - 1) / 3));
+  const titleIndex = Math.min(RANK_TITLES.length - 1, Math.floor((level - 1) / 4));
   return {
     level,
     title: RANK_TITLES[titleIndex],
@@ -848,7 +1629,7 @@ export const PILOT_RANK_PERKS: PilotRankPerk[] = [
   {
     id: 'stardust-alchemist',
     unlockLevel: 5,
-    title: 'Stardust Mastery',
+    title: 'Stardust Mastery I',
     summary: '+15% bonus Stardust from every run',
   },
   {
@@ -869,6 +1650,30 @@ export const PILOT_RANK_PERKS: PilotRankPerk[] = [
     title: 'Aegis Core',
     summary: 'Start every climb with 1 free Kinetic Shield',
   },
+  {
+    id: 'solar-resonance',
+    unlockLevel: 16,
+    title: 'Solar Resonance',
+    summary: '+11% total launch velocity & +14 tether reach',
+  },
+  {
+    id: 'stardust-alchemist-2',
+    unlockLevel: 22,
+    title: 'Stardust Mastery II',
+    summary: '+30% total bonus Stardust from every run',
+  },
+  {
+    id: 'grandmaster-optics',
+    unlockLevel: 30,
+    title: 'Grandmaster Optics',
+    summary: '+9% total golden sweet-spot arc & +18 tether reach',
+  },
+  {
+    id: 'celestial-sovereign',
+    unlockLevel: 40,
+    title: 'Celestial Sovereign',
+    summary: 'Start climbs with 2 Kinetic Shields & up to +80% Score Mastery',
+  },
 ];
 
 export interface PilotMasteryBonuses {
@@ -880,6 +1685,7 @@ export interface PilotMasteryBonuses {
   launchSpeedMultiplier: number;
   tetherReachBonus: number;
   startingFreeShield: boolean;
+  startingShieldsCount: number;
   unlockedPerks: PilotRankPerk[];
   nextPerk: PilotRankPerk | null;
 }
@@ -888,17 +1694,19 @@ export function getPilotMasteryBonuses(level: number): PilotMasteryBonuses {
   const safeLevel = Math.max(1, Math.floor(level));
   const unlockedPerks = PILOT_RANK_PERKS.filter((p) => safeLevel >= p.unlockLevel);
   const nextPerk = PILOT_RANK_PERKS.find((p) => safeLevel < p.unlockLevel) ?? null;
+  const scoreCap = safeLevel >= 40 ? 0.8 : 0.6;
 
   return {
     level: safeLevel,
-    // +2% permanent score mastery per level above Lv.1 (capped at +60%)
-    scoreMultiplier: 1 + Math.min(0.6, (safeLevel - 1) * 0.02),
-    sweetArcBonus: safeLevel >= 2 ? 0.05 : 0,
+    // +2% permanent score mastery per level above Lv.1 (capped at +60%, raised to +80% at Lv.40)
+    scoreMultiplier: 1 + Math.min(scoreCap, (safeLevel - 1) * 0.02),
+    sweetArcBonus: safeLevel >= 30 ? 0.09 : safeLevel >= 2 ? 0.05 : 0,
     flowShieldGoal: safeLevel >= 9 ? 4 : safeLevel >= 3 ? 5 : 6,
-    shardYieldMultiplier: safeLevel >= 5 ? 1.15 : 1,
-    launchSpeedMultiplier: safeLevel >= 7 ? 1.07 : 1,
-    tetherReachBonus: safeLevel >= 7 ? 10 : 0,
+    shardYieldMultiplier: safeLevel >= 22 ? 1.3 : safeLevel >= 5 ? 1.15 : 1,
+    launchSpeedMultiplier: safeLevel >= 16 ? 1.11 : safeLevel >= 7 ? 1.07 : 1,
+    tetherReachBonus: safeLevel >= 30 ? 18 : safeLevel >= 16 ? 14 : safeLevel >= 7 ? 10 : 0,
     startingFreeShield: safeLevel >= 12,
+    startingShieldsCount: safeLevel >= 40 ? 2 : safeLevel >= 12 ? 1 : 0,
     unlockedPerks,
     nextPerk,
   };
@@ -998,6 +1806,7 @@ export interface RunSummary {
   missionCleared?: boolean;
   missionStars?: 0 | 1 | 2 | 3;
   missionGoalLabel?: string;
+  missionMetric?: number;
   snapHistory: Array<'perfect' | 'good' | 'prism'>;
   endReason: 'abyss' | 'hazard' | 'timeup' | 'victory';
 }
@@ -1022,8 +1831,16 @@ export interface MilestoneReward {
   id: string;
   title: string;
   description: string;
+  howTo: string;
   target: number;
-  metric: 'perfectSnaps' | 'runsPlayed' | 'bestScore' | 'dailyCompleted' | 'missionsCleared';
+  metric:
+    | 'perfectSnaps'
+    | 'runsPlayed'
+    | 'bestScore'
+    | 'dailyCompleted'
+    | 'missionsCleared'
+    | 'bestAltitude'
+    | 'totalAltitude';
   rewardShards: number;
   rewardPerk?: 'shield' | 'doubleShards';
 }
@@ -1032,35 +1849,19 @@ export const MILESTONE_REWARDS: MilestoneReward[] = [
   {
     id: 'first-snap-streak',
     title: 'Golden Touch',
-    description: 'Land 8 total Perfect Snaps',
-    target: 8,
+    description: 'Land 15 total Perfect Snaps',
+    howTo: 'Release inside the glowing gold arc across any game mode.',
+    target: 15,
     metric: 'perfectSnaps',
-    rewardShards: 80,
-    rewardPerk: 'shield',
-  },
-  {
-    id: 'climber-1000',
-    title: 'Skyward Spark',
-    description: 'Score 1,000+ in a single Endless run',
-    target: 1000,
-    metric: 'bestScore',
-    rewardShards: 120,
-    rewardPerk: 'doubleShards',
-  },
-  {
-    id: 'mission-chapter-1',
-    title: 'Chapter 1 Pioneer',
-    description: 'Clear 5 Campaign Missions',
-    target: 5,
-    metric: 'missionsCleared',
-    rewardShards: 180,
+    rewardShards: 90,
     rewardPerk: 'shield',
   },
   {
     id: 'daily-pioneer',
     title: 'Daily Challenger',
-    description: 'Finish a Daily Challenge run',
-    target: 1,
+    description: 'Finish 2 Daily Challenge runs',
+    howTo: 'Select the Daily tab on the Title screen and complete today’s seeded flight.',
+    target: 2,
     metric: 'dailyCompleted',
     rewardShards: 140,
     rewardPerk: 'shield',
@@ -1068,10 +1869,101 @@ export const MILESTONE_REWARDS: MilestoneReward[] = [
   {
     id: 'arcade-regular',
     title: 'Rhythm Runner',
-    description: 'Complete 5 runs in any mode',
-    target: 5,
+    description: 'Complete 8 runs in any mode',
+    howTo: 'Play Endless, Missions, 60s Blitz, or Daily flights to build flight rhythm.',
+    target: 8,
     metric: 'runsPlayed',
-    rewardShards: 100,
+    rewardShards: 120,
+    rewardPerk: 'doubleShards',
+  },
+  {
+    id: 'climber-1000',
+    title: 'Skyward Spark',
+    description: 'Score 2,500+ in a single Endless run',
+    howTo: 'Chain Perfect Snaps into 5× Solar Fever while ascending through higher score zones.',
+    target: 2500,
+    metric: 'bestScore',
+    rewardShards: 180,
+    rewardPerk: 'doubleShards',
+  },
+  {
+    id: 'mission-chapter-1',
+    title: 'Solstice Conqueror',
+    description: 'Clear 5 Campaign Missions (Chapter 1)',
+    howTo: 'Complete Missions 1–5 in Constellation Missions with at least 1★ each.',
+    target: 5,
+    metric: 'missionsCleared',
+    rewardShards: 220,
+    rewardPerk: 'shield',
+  },
+  {
+    id: 'altitude-veteran',
+    title: 'Thermosphere Veteran',
+    description: 'Reach 600m altitude in a single climb',
+    howTo: 'Break through Troposphere, Stratosphere, and Mesosphere into the Thermosphere.',
+    target: 600,
+    metric: 'bestAltitude',
+    rewardShards: 280,
+    rewardPerk: 'shield',
+  },
+  {
+    id: 'mission-chapter-2',
+    title: 'Spire Challenger',
+    description: 'Clear 12 Campaign Missions',
+    howTo: 'Conquer Chapters 1 & 2 and push deep into Obsidian Spire trials.',
+    target: 12,
+    metric: 'missionsCleared',
+    rewardShards: 360,
+    rewardPerk: 'doubleShards',
+  },
+  {
+    id: 'daily-week-devoted',
+    title: 'Weekly Ritualist',
+    description: 'Complete 7 separate Daily Challenges',
+    howTo: 'Return on 7 different calendar days and finish each day’s seeded Daily Challenge.',
+    target: 7,
+    metric: 'dailyCompleted',
+    rewardShards: 420,
+    rewardPerk: 'shield',
+  },
+  {
+    id: 'career-50-runs',
+    title: 'Seasoned Aviator',
+    description: 'Complete 50 career flights across any mode',
+    howTo: 'Play Endless, 60s Blitz, Campaign Missions, and Daily flights over multiple sessions.',
+    target: 50,
+    metric: 'runsPlayed',
+    rewardShards: 450,
+    rewardPerk: 'doubleShards',
+  },
+  {
+    id: 'snaps-250-career',
+    title: 'Golden Virtuoso',
+    description: 'Land 250 lifetime Perfect Gold Snaps',
+    howTo: 'Keep building clean gold-arc precision across all modes over your career.',
+    target: 250,
+    metric: 'perfectSnaps',
+    rewardShards: 520,
+    rewardPerk: 'shield',
+  },
+  {
+    id: 'altitude-10k-total',
+    title: 'Stratosphere Voyager',
+    description: 'Climb 10,000m cumulative lifetime altitude',
+    howTo: 'Every meter climbed in any flight mode adds permanently toward your 10,000m expedition.',
+    target: 10000,
+    metric: 'totalAltitude',
+    rewardShards: 620,
+    rewardPerk: 'doubleShards',
+  },
+  {
+    id: 'mission-master',
+    title: 'Celestial Crownbearer',
+    description: 'Clear all 20 Campaign Missions',
+    howTo: 'Master every chapter from Solstice Ascent through the Celestial Crucible finale.',
+    target: 20,
+    metric: 'missionsCleared',
+    rewardShards: 750,
     rewardPerk: 'doubleShards',
   },
 ];
@@ -1107,7 +1999,10 @@ export interface MasteryTrophy {
     | 'totalPrismGates'
     | 'missionsCleared'
     | 'cosmeticsOwned'
-    | 'upgradesBought';
+    | 'upgradesBought'
+    | 'totalAltitudeClimbed'
+    | 'longestStreak'
+    | 'missionStarsTotal';
   rewardShards: number;
   rewardXp: number;
 }
@@ -1185,6 +2080,79 @@ export const MASTERY_TROPHIES: MasteryTrophy[] = [
     rewardShards: 200,
     rewardXp: 180,
   },
+  // Long-Term Veteran & Legend Trophies (Multi-Week / Multi-Month Mastery)
+  {
+    id: 'trophy-altitude-1000',
+    title: 'Exosphere Ascendant',
+    description: 'Reach 1,000m altitude in a single uninterrupted climb',
+    target: 1000,
+    metric: 'bestAltitude',
+    rewardShards: 420,
+    rewardXp: 460,
+  },
+  {
+    id: 'trophy-total-climb-25k',
+    title: 'Orbital Marathon',
+    description: 'Climb 25,000m cumulative lifetime altitude',
+    target: 25000,
+    metric: 'totalAltitudeClimbed',
+    rewardShards: 520,
+    rewardXp: 600,
+  },
+  {
+    id: 'trophy-snaps-500',
+    title: 'Chronometer Saint',
+    description: 'Land 500 lifetime Perfect Gold Snaps',
+    target: 500,
+    metric: 'totalPerfectSnaps',
+    rewardShards: 560,
+    rewardXp: 650,
+  },
+  {
+    id: 'trophy-gates-150',
+    title: 'Hyper-Prism Virtuoso',
+    description: 'Dash through 150 lifetime Prism Gates',
+    target: 150,
+    metric: 'totalPrismGates',
+    rewardShards: 480,
+    rewardXp: 560,
+  },
+  {
+    id: 'trophy-streak-14',
+    title: 'Devoted Navigator',
+    description: 'Maintain a 14-day Daily Challenge streak',
+    target: 14,
+    metric: 'longestStreak',
+    rewardShards: 680,
+    rewardXp: 780,
+  },
+  {
+    id: 'trophy-campaign-60stars',
+    title: 'Constellation Sovereign',
+    description: 'Earn all 60★ Mastery across all 20 Campaign Missions',
+    target: 60,
+    metric: 'missionStarsTotal',
+    rewardShards: 950,
+    rewardXp: 1050,
+  },
+  {
+    id: 'trophy-collector-35',
+    title: 'Grand Atelier Patron',
+    description: 'Own 35 total Skins, Trails, or 3D Worlds',
+    target: 35,
+    metric: 'cosmeticsOwned',
+    rewardShards: 780,
+    rewardXp: 820,
+  },
+  {
+    id: 'trophy-workshop-24',
+    title: 'Masterwork Architect',
+    description: 'Install 24 total Workshop & Masterwork upgrade tiers',
+    target: 24,
+    metric: 'upgradesBought',
+    rewardShards: 720,
+    rewardXp: 760,
+  },
 ];
 
 export interface RecentRunRecord {
@@ -1222,6 +2190,7 @@ export interface PlayerProfile {
   upgrades: UpgradeLevels;
   highestUnlockedMission: number;
   missionStars: Record<number, 1 | 2 | 3>;
+  claimedStarChests: string[];
   muted: boolean;
   hapticsEnabled: boolean;
   screenShakeIntensity: ScreenShakeIntensity;
@@ -1232,8 +2201,11 @@ export interface PlayerProfile {
   completedDailyDates: string[];
   dailyBestScores: Record<string, { score: number; maxCombo: number; stars: 0 | 1 | 2 | 3 }>;
   dailyQuestProgress: Record<string, DailyQuestDayState>;
+  weeklyProgress: Record<string, WeeklyProgressState>;
+  seasonOdyssey: Record<string, SeasonOdysseyState>;
   lastChestClaimDate: string | null;
   loginStreakDay: number;
+  totalLoginDays: number;
   lastLoginClaimDate: string | null;
   claimedMilestones: string[];
   claimedTrophies: string[];
@@ -1244,6 +2216,7 @@ export interface PlayerProfile {
   adFreePassActive: boolean;
   atelierPassActive: boolean;
   claimedAtelierGrant: boolean;
+  monetization: MonetizationProfileState;
   lastDailySpinDate: string | null;
   dailyBonusSpinsDate: string | null;
   dailyBonusSpinsUsed: number;
@@ -1269,8 +2242,8 @@ export function createDefaultProfile(): PlayerProfile {
     equippedSkinId: 'solstice',
     unlockedTrails: ['ribbon'],
     equippedTrailId: 'ribbon',
-    unlockedBackgrounds: ['atelier'],
-    equippedBackgroundId: 'atelier',
+    unlockedBackgrounds: ['nocturne', 'atelier'],
+    equippedBackgroundId: 'nocturne',
     upgrades: {
       tetherReach: 0,
       sweetArc: 0,
@@ -1279,6 +2252,7 @@ export function createDefaultProfile(): PlayerProfile {
     },
     highestUnlockedMission: 0,
     missionStars: {},
+    claimedStarChests: [],
     muted: false,
     hapticsEnabled: true,
     screenShakeIntensity: 'medium',
@@ -1289,8 +2263,11 @@ export function createDefaultProfile(): PlayerProfile {
     completedDailyDates: [],
     dailyBestScores: {},
     dailyQuestProgress: {},
+    weeklyProgress: {},
+    seasonOdyssey: {},
     lastChestClaimDate: null,
     loginStreakDay: 0,
+    totalLoginDays: 0,
     lastLoginClaimDate: null,
     claimedMilestones: [],
     claimedTrophies: [],
@@ -1302,9 +2279,19 @@ export function createDefaultProfile(): PlayerProfile {
       doubleShardsRuns: 0,
       trialSkinId: null,
     },
-    adFreePassActive: true,
+    adFreePassActive: false,
     atelierPassActive: false,
     claimedAtelierGrant: false,
+    monetization: {
+      noAdsOwned: false,
+      purchasedProductIds: [],
+      purchaseHistory: [],
+      rewardedAdsDate: null,
+      rewardedShardDropsUsed: 0,
+      rewardedWheelSpinsUsed: 0,
+      totalAdsWatched: 0,
+      lastRestoreAt: null,
+    },
     lastDailySpinDate: null,
     dailyBonusSpinsDate: null,
     dailyBonusSpinsUsed: 0,
@@ -1454,8 +2441,17 @@ export function getDifficultyAtAltitude(
     (1 + pilotBonuses.sweetArcBonus);
 
   const hazardMult = mission ? mission.hazardScale : isBlitz ? 0.65 : 1;
-  // Opening ~95m stays hazard-free for approachable onboarding, then escalates decisively
-  const baseHazard = safeAlt < 95 ? 0 : Math.min(0.68, 0.16 + t * 0.42 + overdrive * 0.14);
+  const hazardStartAlt = mission ? mission.earlyHazardAltitude : 95;
+  const baseHazard =
+    safeAlt < hazardStartAlt
+      ? 0
+      : Math.min(0.72, 0.18 + t * 0.44 + overdrive * 0.14);
+
+  const missionFuseScale = mission ? mission.fuseScale : 1;
+  const missionAbyssMult = mission ? mission.abyssMultiplier : 1;
+  const missionHazardPace = mission && mission.hazardScale > 1 ? 1 + (mission.hazardScale - 1) * 0.22 : 1;
+
+  const pace = computeAltitudePace(safeAlt);
 
   return {
     anchorSpacingMin: 156 + t * 34 + overdrive * 12,
@@ -1463,20 +2459,22 @@ export function getDifficultyAtAltitude(
     angularSpeed: (2.5 + t * 1.95 + overdrive * 0.85) * speedMult,
     sweetArcWidth: Math.min(
       1.68,
-      Math.max(0.5, (1.18 - t * 0.52 - overdrive * 0.12) * sweetScale)
+      Math.max(0.46, (1.18 - t * 0.52 - overdrive * 0.12) * sweetScale)
     ),
     collapseDuration:
-      Math.max(1.22, 2.82 - t * 1.32 - overdrive * 0.28) +
+      Math.max(1.05, (2.82 - t * 1.32 - overdrive * 0.28) * missionFuseScale) +
       (bonuses ? bonuses.collapseBonusSeconds : 0),
-    hazardChance: Math.min(0.72, baseHazard * hazardMult),
+    hazardChance: Math.min(0.78, baseHazard * hazardMult),
     pulseChance:
-      safeAlt < 50
+      safeAlt < (mission ? Math.min(50, Math.max(25, mission.earlyHazardAltitude)) : 50)
         ? 0
-        : daily?.modifierId === 'gravity-pulse'
-          ? 0.44
-          : Math.min(0.36, 0.13 + t * 0.21 + overdrive * 0.04),
+        : mission
+          ? Math.min(0.48, mission.pulseWeight + t * 0.12)
+          : daily?.modifierId === 'gravity-pulse'
+            ? 0.44
+            : Math.min(0.36, 0.13 + t * 0.21 + overdrive * 0.04),
     drifterChance:
-      safeAlt < 65
+      safeAlt < (mission ? Math.min(65, Math.max(25, mission.earlyHazardAltitude)) : 65)
         ? 0
         : mission
           ? mission.drifterWeight
@@ -1491,15 +2489,20 @@ export function getDifficultyAtAltitude(
           : isBlitz
             ? 0.22
             : Math.min(0.22, 0.08 + t * 0.13),
-    // 4 additional high-altitude pressure knobs:
-    abyssRiseSpeed: 24 + t * 86 + overdrive * 36,
-    pulseFlipInterval: Math.max(0.68, 1.32 - t * 0.52 - overdrive * 0.14),
-    drifterSpeedScale: 1 + t * 0.72 + overdrive * 0.28,
-    hazardCycleTime: Math.max(1.55, 2.75 - t * 0.98 - overdrive * 0.24),
-    hazardDriftChance: Math.min(0.88, 0.34 + t * 0.48 + overdrive * 0.1),
+    // 4 additional high-altitude pressure knobs (also escalated in late Campaign Missions):
+    abyssRiseSpeed: (26 + t * 104 + overdrive * 44) * missionAbyssMult,
+    pulseFlipInterval: Math.max(0.58, (1.32 - t * 0.52 - overdrive * 0.14) / Math.max(0.95, speedMult)),
+    drifterSpeedScale: (1 + t * 0.72 + overdrive * 0.28) * Math.max(0.95, speedMult),
+    hazardCycleTime: Math.max(1.38, (2.75 - t * 0.98 - overdrive * 0.24) / missionHazardPace),
+    hazardDriftChance: Math.min(
+      0.92,
+      (0.34 + t * 0.48 + overdrive * 0.1) * (mission && mission.hazardScale > 1 ? 1.12 : 1)
+    ),
     zoneIndex: zone.index,
     zoneScoreMultiplier:
       zone.scoreMultiplier + (overdrive > 0 ? Math.round(overdrive * 6) * 0.1 : 0),
+    mapSpeedMultiplier: pace.mapSpeedMultiplier,
+    gravityScale: pace.gravityScale,
   };
 }
 
@@ -1782,7 +2785,7 @@ export function getDailyQuestProgressValue(
   quest: DailyQuest,
   todayKey: string = getLocalDateKey()
 ): number {
-  const day = profile.dailyQuestProgress[todayKey] ?? createEmptyDailyQuestState();
+  const day = normalizeDailyQuestDayState(profile.dailyQuestProgress[todayKey]);
   return Math.min(quest.target, day[quest.metric] ?? 0);
 }
 
@@ -1791,9 +2794,26 @@ export function isDailyQuestReady(
   quest: DailyQuest,
   todayKey: string = getLocalDateKey()
 ): boolean {
-  const day = profile.dailyQuestProgress[todayKey] ?? createEmptyDailyQuestState();
+  const day = normalizeDailyQuestDayState(profile.dailyQuestProgress[todayKey]);
   if (day.claimedIds.includes(quest.id)) return false;
   return (day[quest.metric] ?? 0) >= quest.target;
+}
+
+function withAddedSeasonPoints(
+  profile: PlayerProfile,
+  pointsToAdd: number,
+  dateKey: string
+): Record<string, SeasonOdysseyState> {
+  if (pointsToAdd <= 0) return profile.seasonOdyssey;
+  const seasonKey = getSeasonKey(dateKey);
+  const prev = normalizeSeasonOdysseyState(profile.seasonOdyssey[seasonKey]);
+  return {
+    ...profile.seasonOdyssey,
+    [seasonKey]: {
+      ...prev,
+      points: prev.points + Math.round(pointsToAdd),
+    },
+  };
 }
 
 export function claimDailyQuest(
@@ -1801,23 +2821,27 @@ export function claimDailyQuest(
   questId: string,
   todayKey: string = getLocalDateKey()
 ): { profile: PlayerProfile; claimed: boolean } {
-  const quests = getDailyQuests(todayKey);
+  const pilotLevel = getRankFromXp(profile.xp).level;
+  const quests = getDailyQuests(todayKey, pilotLevel);
   const quest = quests.find((q) => q.id === questId);
   if (!quest || !isDailyQuestReady(profile, quest, todayKey)) {
     return { profile, claimed: false };
   }
-  const day = profile.dailyQuestProgress[todayKey] ?? createEmptyDailyQuestState();
+  const day = normalizeDailyQuestDayState(profile.dailyQuestProgress[todayKey]);
   const prevRank = getRankFromXp(profile.xp).level;
   const nextXp = profile.xp + quest.rewardXp;
   const nextRank = getRankFromXp(nextXp).level;
   const rankBonusShards = Math.max(0, nextRank - prevRank) * 40;
+  const gained = quest.rewardShards + rankBonusShards;
 
   return {
     claimed: true,
     profile: {
       ...profile,
-      shards: profile.shards + quest.rewardShards + rankBonusShards,
+      shards: profile.shards + gained,
+      totalShardsEarned: profile.totalShardsEarned + gained,
       xp: nextXp,
+      seasonOdyssey: withAddedSeasonPoints(profile, 120, todayKey),
       dailyQuestProgress: {
         ...profile.dailyQuestProgress,
         [todayKey]: {
@@ -1825,6 +2849,278 @@ export function claimDailyQuest(
           claimedIds: [...day.claimedIds, quest.id],
         },
       },
+    },
+  };
+}
+
+export function canClaimDailyMasteryBonus(
+  profile: PlayerProfile,
+  todayKey: string = getLocalDateKey()
+): boolean {
+  const day = normalizeDailyQuestDayState(profile.dailyQuestProgress[todayKey]);
+  if (day.masteryBonusClaimed) return false;
+  const pilotLevel = getRankFromXp(profile.xp).level;
+  const quests = getDailyQuests(todayKey, pilotLevel);
+  return quests.every((q) => day.claimedIds.includes(q.id));
+}
+
+export function claimDailyMasteryBonus(
+  profile: PlayerProfile,
+  todayKey: string = getLocalDateKey()
+): { profile: PlayerProfile; claimed: boolean } {
+  if (!canClaimDailyMasteryBonus(profile, todayKey)) {
+    return { profile, claimed: false };
+  }
+  const day = normalizeDailyQuestDayState(profile.dailyQuestProgress[todayKey]);
+  const prevRank = getRankFromXp(profile.xp).level;
+  const nextXp = profile.xp + DAILY_QUEST_MASTERY_BONUS.xp;
+  const nextRank = getRankFromXp(nextXp).level;
+  const rankBonusShards = Math.max(0, nextRank - prevRank) * 40;
+  const gained = DAILY_QUEST_MASTERY_BONUS.shards + rankBonusShards;
+
+  return {
+    claimed: true,
+    profile: {
+      ...profile,
+      shards: profile.shards + gained,
+      totalShardsEarned: profile.totalShardsEarned + gained,
+      xp: nextXp,
+      seasonOdyssey: withAddedSeasonPoints(profile, 220, todayKey),
+      perks: {
+        ...profile.perks,
+        shieldReady: true,
+      },
+      dailyQuestProgress: {
+        ...profile.dailyQuestProgress,
+        [todayKey]: {
+          ...day,
+          masteryBonusClaimed: true,
+        },
+      },
+    },
+  };
+}
+
+export function getWeeklyContractProgressValue(
+  profile: PlayerProfile,
+  contract: WeeklyContract,
+  todayKey: string = getLocalDateKey()
+): number {
+  const weekKey = getIsoWeekKey(todayKey);
+  const week = normalizeWeeklyProgressState(profile.weeklyProgress[weekKey]);
+  let raw = 0;
+  switch (contract.metric) {
+    case 'activeDays':
+      raw = week.activeDates.length;
+      break;
+    case 'dailyChallenges':
+      raw = week.dailyChallengeDates.length;
+      break;
+    default:
+      raw = week[contract.metric] ?? 0;
+      break;
+  }
+  return Math.min(contract.target, raw);
+}
+
+export function isWeeklyContractReady(
+  profile: PlayerProfile,
+  contract: WeeklyContract,
+  todayKey: string = getLocalDateKey()
+): boolean {
+  const weekKey = getIsoWeekKey(todayKey);
+  const week = normalizeWeeklyProgressState(profile.weeklyProgress[weekKey]);
+  if (week.claimedIds.includes(contract.id)) return false;
+  return getWeeklyContractProgressValue(profile, contract, todayKey) >= contract.target;
+}
+
+export function claimWeeklyContract(
+  profile: PlayerProfile,
+  contractId: string,
+  todayKey: string = getLocalDateKey()
+): { profile: PlayerProfile; claimed: boolean } {
+  const pilotLevel = getRankFromXp(profile.xp).level;
+  const contracts = getWeeklyContracts(todayKey, pilotLevel);
+  const contract = contracts.find((c) => c.id === contractId);
+  if (!contract || !isWeeklyContractReady(profile, contract, todayKey)) {
+    return { profile, claimed: false };
+  }
+  const weekKey = getIsoWeekKey(todayKey);
+  const week = normalizeWeeklyProgressState(profile.weeklyProgress[weekKey]);
+  const prevRank = getRankFromXp(profile.xp).level;
+  const nextXp = profile.xp + contract.rewardXp;
+  const nextRank = getRankFromXp(nextXp).level;
+  const rankBonusShards = Math.max(0, nextRank - prevRank) * 40;
+  const gained = contract.rewardShards + rankBonusShards;
+
+  return {
+    claimed: true,
+    profile: {
+      ...profile,
+      shards: profile.shards + gained,
+      totalShardsEarned: profile.totalShardsEarned + gained,
+      xp: nextXp,
+      seasonOdyssey: withAddedSeasonPoints(profile, contract.rewardSeasonPoints, todayKey),
+      weeklyProgress: {
+        ...profile.weeklyProgress,
+        [weekKey]: {
+          ...week,
+          claimedIds: [...week.claimedIds, contract.id],
+        },
+      },
+    },
+  };
+}
+
+export function canClaimWeeklyGrandCrate(
+  profile: PlayerProfile,
+  todayKey: string = getLocalDateKey()
+): boolean {
+  const weekKey = getIsoWeekKey(todayKey);
+  const week = normalizeWeeklyProgressState(profile.weeklyProgress[weekKey]);
+  if (week.grandCrateClaimed) return false;
+  const pilotLevel = getRankFromXp(profile.xp).level;
+  const contracts = getWeeklyContracts(todayKey, pilotLevel);
+  return contracts.every((c) => week.claimedIds.includes(c.id));
+}
+
+export function claimWeeklyGrandCrate(
+  profile: PlayerProfile,
+  todayKey: string = getLocalDateKey()
+): { profile: PlayerProfile; claimed: boolean } {
+  if (!canClaimWeeklyGrandCrate(profile, todayKey)) {
+    return { profile, claimed: false };
+  }
+  const weekKey = getIsoWeekKey(todayKey);
+  const week = normalizeWeeklyProgressState(profile.weeklyProgress[weekKey]);
+  const prevRank = getRankFromXp(profile.xp).level;
+  const nextXp = profile.xp + WEEKLY_GRAND_CRATE.xp;
+  const nextRank = getRankFromXp(nextXp).level;
+  const rankBonusShards = Math.max(0, nextRank - prevRank) * 40;
+  const gained = WEEKLY_GRAND_CRATE.shards + rankBonusShards;
+
+  return {
+    claimed: true,
+    profile: {
+      ...profile,
+      shards: profile.shards + gained,
+      totalShardsEarned: profile.totalShardsEarned + gained,
+      xp: nextXp,
+      seasonOdyssey: withAddedSeasonPoints(profile, WEEKLY_GRAND_CRATE.seasonPoints, todayKey),
+      perks: {
+        ...profile.perks,
+        shieldReady: true,
+        doubleShardsRuns: Math.min(9, profile.perks.doubleShardsRuns + WEEKLY_GRAND_CRATE.doubleShardsRuns),
+      },
+      weeklyProgress: {
+        ...profile.weeklyProgress,
+        [weekKey]: {
+          ...week,
+          grandCrateClaimed: true,
+        },
+      },
+    },
+  };
+}
+
+export function isSeasonTierClaimable(
+  profile: PlayerProfile,
+  tierNumber: number,
+  todayKey: string = getLocalDateKey()
+): boolean {
+  const tierDef = SEASON_ODYSSEY_TIERS.find((t) => t.tier === tierNumber);
+  if (!tierDef) return false;
+  const seasonKey = getSeasonKey(todayKey);
+  const state = normalizeSeasonOdysseyState(profile.seasonOdyssey[seasonKey]);
+  if (state.claimedTiers.includes(tierNumber)) return false;
+  return state.points >= tierDef.requiredPoints;
+}
+
+export function claimSeasonOdysseyTier(
+  profile: PlayerProfile,
+  tierNumber: number,
+  todayKey: string = getLocalDateKey()
+): { profile: PlayerProfile; claimed: boolean } {
+  const tierDef = SEASON_ODYSSEY_TIERS.find((t) => t.tier === tierNumber);
+  if (!tierDef || !isSeasonTierClaimable(profile, tierNumber, todayKey)) {
+    return { profile, claimed: false };
+  }
+  const seasonKey = getSeasonKey(todayKey);
+  const state = normalizeSeasonOdysseyState(profile.seasonOdyssey[seasonKey]);
+  const prevRank = getRankFromXp(profile.xp).level;
+  const nextXp = profile.xp + tierDef.rewardXp;
+  const nextRank = getRankFromXp(nextXp).level;
+  const rankBonusShards = Math.max(0, nextRank - prevRank) * 40;
+  const gained = tierDef.rewardShards + rankBonusShards;
+
+  const nextPerks: ActivePerks = { ...profile.perks };
+  if (tierDef.rewardPerk === 'shield' || tierDef.rewardPerk === 'both') {
+    nextPerks.shieldReady = true;
+  }
+  if (tierDef.rewardPerk === 'doubleShards' || tierDef.rewardPerk === 'both') {
+    nextPerks.doubleShardsRuns = Math.min(9, nextPerks.doubleShardsRuns + 3);
+  }
+
+  return {
+    claimed: true,
+    profile: {
+      ...profile,
+      shards: profile.shards + gained,
+      totalShardsEarned: profile.totalShardsEarned + gained,
+      xp: nextXp,
+      perks: nextPerks,
+      seasonOdyssey: {
+        ...profile.seasonOdyssey,
+        [seasonKey]: {
+          ...state,
+          claimedTiers: [...state.claimedTiers, tierNumber].sort((a, b) => a - b),
+        },
+      },
+    },
+  };
+}
+
+export function isStarChestReady(
+  profile: PlayerProfile,
+  chest: ConstellationStarChest
+): boolean {
+  if (profile.claimedStarChests.includes(chest.id)) return false;
+  return getTotalMissionStars(profile) >= chest.starsRequired;
+}
+
+export function claimStarChest(
+  profile: PlayerProfile,
+  chestId: string,
+  todayKey: string = getLocalDateKey()
+): { profile: PlayerProfile; claimed: boolean } {
+  const chest = CONSTELLATION_STAR_CHESTS.find((c) => c.id === chestId);
+  if (!chest || !isStarChestReady(profile, chest)) {
+    return { profile, claimed: false };
+  }
+  const prevRank = getRankFromXp(profile.xp).level;
+  const nextXp = profile.xp + chest.rewardXp;
+  const nextRank = getRankFromXp(nextXp).level;
+  const rankBonusShards = Math.max(0, nextRank - prevRank) * 40;
+  const gained = chest.rewardShards + rankBonusShards;
+
+  const nextPerks: ActivePerks = { ...profile.perks };
+  if (chest.rewardPerk === 'shield' || chest.rewardPerk === 'both') {
+    nextPerks.shieldReady = true;
+  }
+  if (chest.rewardPerk === 'doubleShards' || chest.rewardPerk === 'both') {
+    nextPerks.doubleShardsRuns = Math.min(9, nextPerks.doubleShardsRuns + 3);
+  }
+
+  return {
+    claimed: true,
+    profile: {
+      ...profile,
+      shards: profile.shards + gained,
+      totalShardsEarned: profile.totalShardsEarned + gained,
+      xp: nextXp,
+      perks: nextPerks,
+      claimedStarChests: [...profile.claimedStarChests, chest.id],
+      seasonOdyssey: withAddedSeasonPoints(profile, 280, todayKey),
     },
   };
 }
@@ -1846,6 +3142,10 @@ export function getMilestoneProgress(profile: PlayerProfile, milestone: Mileston
       return Math.min(milestone.target, profile.completedDailyDates.length);
     case 'missionsCleared':
       return Math.min(milestone.target, Object.keys(profile.missionStars).length);
+    case 'bestAltitude':
+      return Math.min(milestone.target, profile.bestAltitude);
+    case 'totalAltitude':
+      return Math.min(milestone.target, profile.totalAltitudeClimbed);
   }
 }
 
@@ -2256,7 +3556,9 @@ export function claimLoginReward(
       totalShardsEarned: profile.totalShardsEarned + gainedShards,
       xp: nextXp,
       loginStreakDay: nextDay,
+      totalLoginDays: (profile.totalLoginDays || 0) + 1,
       lastLoginClaimDate: todayKey,
+      seasonOdyssey: withAddedSeasonPoints(profile, 90, todayKey),
       perks: nextPerks,
     },
   };
@@ -2294,6 +3596,12 @@ export function getTrophyProgress(profile: PlayerProfile, trophy: MasteryTrophy)
         (profile.upgrades.fuseStability || 0);
       return Math.min(trophy.target, totalTiers);
     }
+    case 'totalAltitudeClimbed':
+      return Math.min(trophy.target, profile.totalAltitudeClimbed);
+    case 'longestStreak':
+      return Math.min(trophy.target, Math.max(profile.longestStreak, profile.streakCount));
+    case 'missionStarsTotal':
+      return Math.min(trophy.target, getTotalMissionStars(profile));
   }
 }
 
@@ -2564,8 +3872,8 @@ export function applyRunToProfile(
 
   const longestStreak = Math.max(profile.longestStreak, streakCount);
 
-  // Update Daily Quests cumulative progress for today
-  const prevDayQuests = profile.dailyQuestProgress[todayKey] ?? createEmptyDailyQuestState();
+  // Update Daily Quests cumulative & peak-run progress for today
+  const prevDayQuests = normalizeDailyQuestDayState(profile.dailyQuestProgress[todayKey]);
   const updatedDayQuests: DailyQuestDayState = {
     ...prevDayQuests,
     perfectSnaps: prevDayQuests.perfectSnaps + summary.perfectSnaps,
@@ -2573,7 +3881,44 @@ export function applyRunToProfile(
     shardsCollected: prevDayQuests.shardsCollected + summary.shardsEarned,
     altitudeTotal: prevDayQuests.altitudeTotal + summary.altitude,
     blitzRuns: prevDayQuests.blitzRuns + (summary.mode === 'blitz' ? 1 : 0),
+    runsCompleted: prevDayQuests.runsCompleted + 1,
+    bestRunAltitude: Math.max(prevDayQuests.bestRunAltitude, summary.altitude),
+    bestRunCombo: Math.max(prevDayQuests.bestRunCombo, summary.maxCombo),
+    bestRunScore: Math.max(prevDayQuests.bestRunScore, summary.score),
+    missionsClearedToday:
+      prevDayQuests.missionsClearedToday +
+      (summary.mode === 'mission' && summary.missionCleared ? 1 : 0),
   };
+
+  // Update Weekly Operations progress (persists Mon-Sun across multi-day sessions)
+  const weekKey = getIsoWeekKey(todayKey);
+  const prevWeek = normalizeWeeklyProgressState(profile.weeklyProgress[weekKey]);
+  const updatedActiveDates = prevWeek.activeDates.includes(todayKey)
+    ? prevWeek.activeDates
+    : [...prevWeek.activeDates, todayKey];
+  const updatedDailyDates =
+    summary.mode === 'daily' && !prevWeek.dailyChallengeDates.includes(todayKey)
+      ? [...prevWeek.dailyChallengeDates, todayKey]
+      : prevWeek.dailyChallengeDates;
+  const updatedWeek: WeeklyProgressState = {
+    ...prevWeek,
+    altitudeTotal: prevWeek.altitudeTotal + summary.altitude,
+    perfectSnaps: prevWeek.perfectSnaps + summary.perfectSnaps,
+    prismGates: prevWeek.prismGates + summary.prismGatesPassed,
+    shardsCollected: prevWeek.shardsCollected + summary.shardsEarned,
+    runsCompleted: prevWeek.runsCompleted + 1,
+    missionsCleared:
+      prevWeek.missionsCleared + (summary.mode === 'mission' && summary.missionCleared ? 1 : 0),
+    activeDates: updatedActiveDates,
+    dailyChallengeDates: updatedDailyDates,
+  };
+
+  // Earn Monthly Star Odyssey points from every flight
+  const runOdysseyPoints = Math.max(
+    15,
+    Math.round(summary.xpEarned * 0.65) + Math.min(80, Math.round(summary.altitude / 15))
+  );
+  const updatedSeasonOdyssey = withAddedSeasonPoints(profile, runOdysseyPoints, todayKey);
 
   const newRunRecord: RecentRunRecord = {
     id: `run-${Date.now()}-${nextRuns}`,
@@ -2613,6 +3958,11 @@ export function applyRunToProfile(
       ...profile.dailyQuestProgress,
       [todayKey]: updatedDayQuests,
     },
+    weeklyProgress: {
+      ...profile.weeklyProgress,
+      [weekKey]: updatedWeek,
+    },
+    seasonOdyssey: updatedSeasonOdyssey,
     recentRuns: [newRunRecord, ...profile.recentRuns].slice(0, 10),
     perks: nextPerks,
   };
@@ -2960,7 +4310,8 @@ export function applyLuckyWheelSpin(
   profile: PlayerProfile,
   segmentId: string,
   todayKey: string = getLocalDateKey(),
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  options?: { adSponsored?: boolean }
 ): {
   profile: PlayerProfile;
   status: 'ok' | 'daily_limit' | 'insufficient_shards';
@@ -2972,18 +4323,19 @@ export function applyLuckyWheelSpin(
 
   const isFreeSpin = canClaimFreeDailySpin(profile, todayKey);
   const bonusUsedToday = getDailyBonusSpinsUsedToday(profile, todayKey);
+  const adSponsored = Boolean(options?.adSponsored);
 
   if (!isFreeSpin) {
     if (bonusUsedToday >= LUCKY_WHEEL_MAX_BONUS_PER_DAY) {
       return { profile, status: 'daily_limit', outcome: null };
     }
-    if (profile.shards < LUCKY_WHEEL_BONUS_COST) {
+    if (!adSponsored && profile.shards < LUCKY_WHEEL_BONUS_COST) {
       return { profile, status: 'insufficient_shards', outcome: null };
     }
   }
 
   const wasPityGuaranteed = (profile.totalSpinsCount + 1) % LUCKY_WHEEL_PITY_INTERVAL === 0;
-  const spinCost = isFreeSpin ? 0 : LUCKY_WHEEL_BONUS_COST;
+  const spinCost = isFreeSpin || adSponsored ? 0 : LUCKY_WHEEL_BONUS_COST;
 
   let unlockedSkinId: string | null = null;
   let convertedDuplicateToStardust = 0;

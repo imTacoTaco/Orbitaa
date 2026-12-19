@@ -1,5 +1,13 @@
 import { CAMPAIGN_MISSIONS } from './missions';
-import { createDefaultProfile, PlayerProfile, UpgradeLevels } from './rules';
+import { normalizeMonetizationState } from './monetization';
+import {
+  createDefaultProfile,
+  normalizeDailyQuestDayState,
+  normalizeSeasonOdysseyState,
+  normalizeWeeklyProgressState,
+  PlayerProfile,
+  UpgradeLevels,
+} from './rules';
 import {
   BACKGROUND_WORLDS,
   BackgroundWorldId,
@@ -54,6 +62,7 @@ export function loadPlayerProfile(): PlayerProfile {
     const unlockedBackgrounds: BackgroundWorldId[] = Array.isArray(parsed.unlockedBackgrounds)
       ? (Array.from(
           new Set([
+            'nocturne',
             'atelier',
             ...parsed.unlockedBackgrounds.filter((id): id is BackgroundWorldId =>
               validBgIds.has(id as BackgroundWorldId)
@@ -62,18 +71,32 @@ export function loadPlayerProfile(): PlayerProfile {
         ) as BackgroundWorldId[])
       : defaults.unlockedBackgrounds;
 
-    const equippedBackgroundId: BackgroundWorldId =
+    let equippedBackgroundId: BackgroundWorldId =
       typeof parsed.equippedBackgroundId === 'string' &&
       unlockedBackgrounds.includes(parsed.equippedBackgroundId as BackgroundWorldId)
         ? (parsed.equippedBackgroundId as BackgroundWorldId)
-        : 'atelier';
+        : 'nocturne';
+
+    // One-time seamless migration so returning players on the legacy beige default
+    // immediately experience the redesigned Nocturne Observatory palette (Atelier stays unlocked).
+    const THEME_MIGRATION_KEY = 'orbita_palette_v2_nocturne';
+    try {
+      if (!window.localStorage.getItem(THEME_MIGRATION_KEY)) {
+        if (equippedBackgroundId === 'atelier') {
+          equippedBackgroundId = 'nocturne';
+        }
+        window.localStorage.setItem(THEME_MIGRATION_KEY, '1');
+      }
+    } catch {
+      // Ignore storage access errors
+    }
 
     const rawUpgrades = (parsed.upgrades ?? {}) as Partial<UpgradeLevels>;
     const upgrades: UpgradeLevels = {
-      tetherReach: Math.max(0, Math.min(4, Math.round(Number(rawUpgrades.tetherReach) || 0))),
-      sweetArc: Math.max(0, Math.min(4, Math.round(Number(rawUpgrades.sweetArc) || 0))),
-      shardMagnet: Math.max(0, Math.min(4, Math.round(Number(rawUpgrades.shardMagnet) || 0))),
-      fuseStability: Math.max(0, Math.min(4, Math.round(Number(rawUpgrades.fuseStability) || 0))),
+      tetherReach: Math.max(0, Math.min(8, Math.round(Number(rawUpgrades.tetherReach) || 0))),
+      sweetArc: Math.max(0, Math.min(8, Math.round(Number(rawUpgrades.sweetArc) || 0))),
+      shardMagnet: Math.max(0, Math.min(8, Math.round(Number(rawUpgrades.shardMagnet) || 0))),
+      fuseStability: Math.max(0, Math.min(8, Math.round(Number(rawUpgrades.fuseStability) || 0))),
     };
 
     const safeNonNeg = (val: unknown, fallback = 0) =>
@@ -112,6 +135,9 @@ export function loadPlayerProfile(): PlayerProfile {
           : 0,
       missionStars:
         parsed.missionStars && typeof parsed.missionStars === 'object' ? parsed.missionStars : {},
+      claimedStarChests: Array.isArray(parsed.claimedStarChests)
+        ? parsed.claimedStarChests.filter((x): x is string => typeof x === 'string')
+        : [],
       muted: Boolean(parsed.muted),
       hapticsEnabled: parsed.hapticsEnabled !== false,
       screenShakeIntensity:
@@ -141,9 +167,33 @@ export function loadPlayerProfile(): PlayerProfile {
           : {},
       dailyQuestProgress:
         parsed.dailyQuestProgress && typeof parsed.dailyQuestProgress === 'object'
-          ? parsed.dailyQuestProgress
+          ? Object.fromEntries(
+              Object.entries(parsed.dailyQuestProgress).map(([dateKey, dayVal]) => [
+                dateKey,
+                normalizeDailyQuestDayState(dayVal),
+              ])
+            )
+          : {},
+      weeklyProgress:
+        parsed.weeklyProgress && typeof parsed.weeklyProgress === 'object'
+          ? Object.fromEntries(
+              Object.entries(parsed.weeklyProgress).map(([weekKey, weekVal]) => [
+                weekKey,
+                normalizeWeeklyProgressState(weekVal),
+              ])
+            )
+          : {},
+      seasonOdyssey:
+        parsed.seasonOdyssey && typeof parsed.seasonOdyssey === 'object'
+          ? Object.fromEntries(
+              Object.entries(parsed.seasonOdyssey).map(([seasonKey, seasonVal]) => [
+                seasonKey,
+                normalizeSeasonOdysseyState(seasonVal),
+              ])
+            )
           : {},
       loginStreakDay: Math.max(0, Math.min(7, safeNonNeg(parsed.loginStreakDay, 0))),
+      totalLoginDays: safeNonNeg(parsed.totalLoginDays, safeNonNeg(parsed.loginStreakDay, 0)),
       lastLoginClaimDate:
         typeof parsed.lastLoginClaimDate === 'string' ? parsed.lastLoginClaimDate : null,
       claimedMilestones: Array.isArray(parsed.claimedMilestones) ? parsed.claimedMilestones : [],
@@ -159,9 +209,10 @@ export function loadPlayerProfile(): PlayerProfile {
             ? parsed.perks.trialSkinId
             : null,
       },
-      adFreePassActive: parsed.adFreePassActive !== false,
+      adFreePassActive: normalizeMonetizationState(parsed.monetization).noAdsOwned,
       atelierPassActive: Boolean(parsed.atelierPassActive),
       claimedAtelierGrant: Boolean(parsed.claimedAtelierGrant),
+      monetization: normalizeMonetizationState(parsed.monetization),
       lastDailySpinDate:
         typeof parsed.lastDailySpinDate === 'string' ? parsed.lastDailySpinDate : null,
       dailyBonusSpinsDate:
